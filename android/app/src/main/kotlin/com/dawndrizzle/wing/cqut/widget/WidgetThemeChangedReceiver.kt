@@ -10,6 +10,7 @@ class WidgetThemeChangedReceiver : BroadcastReceiver() {
     TodayListWidgetProvider.updateAll(context)
     TodayAndNextWidgetProvider.updateAll(context)
     TodayCourseWidgetProvider.updateAll(context)
+    WidgetAutoRefreshScheduler.schedule(context)
   }
 }
 
