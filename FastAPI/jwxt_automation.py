@@ -198,9 +198,8 @@ class JwxtAutomation:
         if page_resp.status_code >= 400:
             page_resp.raise_for_status()
 
-    def _probe_dbsy_query_url(self, url: str) -> bool:
-        payload = self._dbsy_payload(sfyy=1, time_flag=0, page_no=1)
-        resp = self.session.post(
+    def _post_dbsy_page(self, url: str, payload: Dict[str, Any]) -> requests.Response:
+        return self.session.post(
             url,
             data=payload,
             headers={
@@ -211,28 +210,29 @@ class JwxtAutomation:
             },
             timeout=self.config.timeout_sec,
         )
+
+    def capture_signed_urls_requests(self, *, dbsy_page_open: bool = False) -> Optional[Dict[str, Any]]:
+        if not dbsy_page_open:
+            page_resp = self.session.get(self.config.dbsy_page, allow_redirects=True, timeout=self.config.timeout_sec)
+            page_resp.raise_for_status()
+        url = "https://jwxt.cqut.edu.cn/jwglxt/xtgl/index_cxDbsy.html?doType=query"
+        resp = self._post_dbsy_page(url, self._dbsy_payload(sfyy=1, time_flag=0, page_no=1))
         if resp.status_code != 200:
-            return False
-        try:
-            data = resp.json()
-        except ValueError:
-            return False
-        return isinstance(data, dict) and "items" in data
-
-    def capture_signed_urls_requests(self) -> Dict[str, str]:
-        page_resp = self.session.get(self.config.dbsy_page, allow_redirects=True, timeout=self.config.timeout_sec)
-        page_resp.raise_for_status()
-        base_target = "https://jwxt.cqut.edu.cn/jwglxt/xtgl/index_cxDbsy.html?doType=query"
-        if self._probe_dbsy_query_url(base_target):
-            signed = base_target
-        else:
             raise RuntimeError("HTTP查询不可用，需要浏览器")
-        self.signed_urls = {"pending": signed, "read": signed}
-        return self.signed_urls
-
-    def capture_signed_urls(self, headless: bool = True) -> Dict[str, str]:
+        data = resp.json()
+        if not isinstance(data, dict) or "items" not in data:
+            raise RuntimeError("HTTP查询不可用，需要浏览器")
+        self.signed_urls = {"pending": url, "read": url}
         try:
-            return self.capture_signed_urls_requests()
+            self._validate_dbsy_page(data, fetched_count=0, total=None)
+        except (RuntimeError, ValueError):
+            # An incomplete probe can establish the endpoint but must be fetched again.
+            return None
+        return data
+
+    def capture_signed_urls(self, headless: bool = True, *, dbsy_page_open: bool = False) -> Optional[Dict[str, Any]]:
+        try:
+            return self.capture_signed_urls_requests(dbsy_page_open=dbsy_page_open)
         except Exception:
             pass
         try:
@@ -273,7 +273,7 @@ class JwxtAutomation:
         if "pending" not in captured or "read" not in captured:
             raise RuntimeError("未能捕获完整查询地址")
         self.signed_urls = captured
-        return captured
+        return None
 
     def _dbsy_payload(self, sfyy: int, time_flag: int, page_no: int) -> Dict[str, Any]:
         return {
@@ -288,7 +288,29 @@ class JwxtAutomation:
             "time": str(time_flag),
         }
 
-    def fetch_all_by_kind(self, kind: str) -> List[Dict[str, Any]]:
+    def _validate_dbsy_page(self, data: Any, fetched_count: int, total: Optional[int]) -> Tuple[List[Dict[str, Any]], int]:
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise RuntimeError("拉取待阅/已阅数据失败：items缺失或格式错误")
+        items = data["items"]
+        if any(not isinstance(item, dict) for item in items):
+            raise RuntimeError("拉取待阅/已阅数据失败：条目格式错误")
+        raw_total = data.get("totalResult")
+        if isinstance(raw_total, bool) or not (
+            isinstance(raw_total, int)
+            or (isinstance(raw_total, str) and re.fullmatch(r"[0-9]+", raw_total))
+        ):
+            raise RuntimeError("拉取待阅/已阅数据失败：总条数缺失或格式错误")
+        page_total = int(raw_total)
+        if page_total < 0 or (total is not None and total != page_total):
+            raise RuntimeError("拉取待阅/已阅数据失败：总条数不一致")
+        fetched_count += len(items)
+        if fetched_count > page_total:
+            raise RuntimeError("拉取待阅/已阅数据失败：条目数超过总条数")
+        if fetched_count < page_total and len(items) < self.config.page_size:
+            raise RuntimeError("拉取待阅/已阅数据失败：分页数据不完整")
+        return items, page_total
+
+    def fetch_all_by_kind(self, kind: str, *, pending_first_page: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         if kind not in {"pending", "read"}:
             raise ValueError("kind必须是pending或read")
         if kind not in self.signed_urls:
@@ -300,49 +322,24 @@ class JwxtAutomation:
         page_no = 1
         total = None
         while total is None or len(all_items) < total:
-            payload = self._dbsy_payload(sfyy=sfyy, time_flag=time_flag, page_no=page_no)
-            data = None
-            for attempt in range(2):
-                resp = self.session.post(
-                    url,
-                    data=payload,
-                    headers={
-                        "X-Requested-With": "XMLHttpRequest",
-                        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-                        "Referer": self.config.dbsy_page,
-                        "Origin": "https://jwxt.cqut.edu.cn",
-                    },
-                    timeout=self.config.timeout_sec,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                if isinstance(data, dict) and isinstance(data.get("items"), list):
-                    break
-                if attempt == 0:
-                    self.capture_signed_urls(headless=True)
-                    url = self.signed_urls[kind]
-            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-                raise RuntimeError("拉取待阅/已阅数据失败：items缺失或格式错误")
-            items = data["items"]
-            if any(not isinstance(item, dict) for item in items):
-                raise RuntimeError("拉取待阅/已阅数据失败：条目格式错误")
-            raw_total = data.get("totalResult")
-            if isinstance(raw_total, bool) or not (
-                isinstance(raw_total, int)
-                or (isinstance(raw_total, str) and re.fullmatch(r"[0-9]+", raw_total))
-            ):
-                raise RuntimeError("拉取待阅/已阅数据失败：总条数缺失或格式错误")
-            page_total = int(raw_total)
-            if page_total < 0 or (total is not None and total != page_total):
-                raise RuntimeError("拉取待阅/已阅数据失败：总条数不一致")
-            total = page_total
+            is_pending_first_page = kind == "pending" and page_no == 1
+            data = pending_first_page if is_pending_first_page else None
+            if data is None:
+                payload = self._dbsy_payload(sfyy=sfyy, time_flag=time_flag, page_no=page_no)
+                for attempt in range(2):
+                    resp = self._post_dbsy_page(url, payload)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if isinstance(data, dict) and isinstance(data.get("items"), list):
+                        break
+                    if attempt == 0:
+                        fresh_first_page = self.capture_signed_urls(headless=True)
+                        url = self.signed_urls[kind]
+                        if is_pending_first_page and fresh_first_page is not None:
+                            data = fresh_first_page
+                            break
+            items, total = self._validate_dbsy_page(data, len(all_items), total)
             all_items.extend(items)
-            if len(all_items) > total:
-                raise RuntimeError("拉取待阅/已阅数据失败：条目数超过总条数")
-            if len(all_items) == total:
-                break
-            if len(items) < self.config.page_size:
-                raise RuntimeError("拉取待阅/已阅数据失败：分页数据不完整")
             page_no += 1
         return all_items
 
@@ -401,8 +398,8 @@ def run_pipeline(
     )
     try:
         client.login()
-        client.capture_signed_urls(headless=headless)
-        pending = client.fetch_all_by_kind("pending")
+        pending_first_page = client.capture_signed_urls(headless=headless, dbsy_page_open=True)
+        pending = client.fetch_all_by_kind("pending", pending_first_page=pending_first_page)
         read = client.fetch_all_by_kind("read")
         notices = merge_and_filter_term_notices(pending, read, year_term=year_term)
 

@@ -31,7 +31,7 @@ class NoticePaginationTests(unittest.TestCase):
         self.client = JwxtAutomation("student", "encrypted", "test")
         self.client.config.page_size = 2
         self.client.signed_urls = {"pending": "signed", "read": "signed"}
-        self.client.capture_signed_urls = Mock()
+        self.client.capture_signed_urls = Mock(return_value=None)
         self.client.session.post = Mock()
 
     def respond_with(self, *pages) -> None:
@@ -104,6 +104,65 @@ class NoticePaginationTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             self.client.fetch_all_by_kind("pending")
+
+
+class NoticeRequestReuseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = JwxtAutomation("student", "encrypted", "test")
+        self.client.config.page_size = 2
+        self.addCleanup(self.client.session.close)
+        self.client.session.get = Mock(return_value=Mock(status_code=200))
+        self.client.session.post = Mock()
+
+    def run_with_pages(self, *pages):
+        self.client.session.post.side_effect = [
+            Mock(status_code=200, json=Mock(return_value=data))
+            for data in ({"code": 200}, *pages)
+        ]
+        with patch("FastAPI.jwxt_automation.JwxtAutomation", return_value=self.client):
+            return run_pipeline("student", "encrypted", "2026-2027-1", "test")
+
+    def query_pages(self):
+        return [
+            (query.kwargs["data"]["sfyy"], query.kwargs["data"]["queryModel.currentPage"])
+            for query in self.client.session.post.call_args_list[1:]
+        ]
+
+    def test_login_opens_pending_page_once_and_probe_supplies_first_page(self) -> None:
+        result = self.run_with_pages(
+            {"items": [{"id": "one"}, {"id": "two"}], "totalResult": "3"},
+            {"items": [{"id": "three"}], "totalResult": 3},
+            {"items": [], "totalResult": 0},
+        )
+
+        self.assertEqual(
+            [self.client.config.cas_login_page, self.client.config.cas_login_page, self.client.config.dbsy_page],
+            [call.args[0] for call in self.client.session.get.call_args_list],
+        )
+        self.assertEqual([("1", "1"), ("1", "2"), ("2", "1")], self.query_pages())
+        self.assertEqual(3, result["counts"]["pending_total"])
+        self.assertTrue(result["term_schedule_notices_complete"])
+
+    def test_invalid_probe_page_is_fetched_again(self) -> None:
+        empty_page = {"items": [], "totalResult": 0}
+        result = self.run_with_pages({"items": [], "totalResult": 1}, empty_page, empty_page)
+
+        self.assertEqual([("1", "1"), ("1", "1"), ("2", "1")], self.query_pages())
+        self.assertEqual(0, result["counts"]["pending_total"])
+
+    def test_recapture_probe_does_not_replace_later_page(self) -> None:
+        first_page = {"items": [{"id": "one"}, {"id": "two"}], "totalResult": 3}
+        result = self.run_with_pages(
+            first_page,
+            {},
+            first_page,
+            {"items": [{"id": "three"}], "totalResult": 3},
+            {"items": [], "totalResult": 0},
+        )
+
+        self.assertEqual([("1", "1"), ("1", "2"), ("1", "1"), ("1", "2"), ("2", "1")], self.query_pages())
+        self.assertEqual(2, sum(call.args[0] == self.client.config.dbsy_page for call in self.client.session.get.call_args_list))
+        self.assertEqual(3, result["counts"]["pending_total"])
 
 
 class SecurityBoundaryTests(unittest.TestCase):
