@@ -536,12 +536,8 @@ def _pipeline_process_entry(result_queue: Any, kwargs: Dict[str, Any]) -> None:
     os.environ.clear()
     os.environ.update(environment)
     try:
-        operation = kwargs.pop("operation", "notices")
-        if operation == "exams":
-            from FastAPI.exam_queries import run_exam_pipeline
-            data = run_exam_pipeline(**kwargs)
-        else:
-            data = run_pipeline(**kwargs)
+        kwargs.pop("operation", None)
+        data = run_pipeline(**kwargs)
         result_queue.put({"ok": True, "data": data})
     except ServiceError as exc:
         result_queue.put({"ok": False, "status": exc.status_code, "code": exc.code, "message": exc.message})
@@ -702,14 +698,14 @@ def fetch_exams(payload: CredentialsRequest, request: Request) -> Dict[str, Any]
             started_at = time.monotonic()
             flight = ExamQueryFlight(
                 uuid.uuid4().hex, started_at,
-                started_at + _env_int("JWXT_PIPELINE_TIMEOUT_SEC", 90, 10, 300) + 15,
+                started_at + _env_int("JWXT_PIPELINE_TIMEOUT_SEC", 90, 10, 300),
                 Future(),
             )
             _exam_inflight[key] = flight
     if not leader:
         log_exam_query(flight.query_id, "join", flight.started_at)
         try:
-            result = flight.future.result(timeout=max(0, flight.deadline - time.monotonic()))
+            result = flight.future.result(timeout=max(0, flight.deadline + 15 - time.monotonic()))
             return {"success": True, "data": result}
         except FutureTimeout as exc:
             log_exam_query(flight.query_id, "error", flight.started_at,
@@ -717,9 +713,10 @@ def fetch_exams(payload: CredentialsRequest, request: Request) -> Dict[str, Any]
             raise ServiceError(504, "pipeline_timeout", "考试查询超时，请稍后重试") from exc
     log_exam_query(flight.query_id, "start", flight.started_at)
     try:
-        result = run_pipeline_isolated(
+        result = request.app.state.exam_workers.run(
+            deadline=flight.deadline,
             username=payload.username, encrypted_password=payload.encrypted_password,
-            operation="exams", query_id=flight.query_id,
+            query_id=flight.query_id,
             query_started_at=flight.started_at,
         )
         flight.future.set_result(result)

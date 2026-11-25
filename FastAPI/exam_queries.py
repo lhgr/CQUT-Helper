@@ -2,13 +2,29 @@
 
 import hashlib
 import json
+import logging
+import multiprocessing
+import os
 import re
+import signal
+import sys
+import threading
 import time
 import unicodedata
 from collections.abc import Callable
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
+from FastAPI.jwxt_automation import (
+    _query_process_environment,
+    _stop_process_tree,
+    build_env_config,
+    log_exam_query,
+    login_browser,
+)
 from FastAPI.service_common import ServiceError
 
 EXAM_HOST = "jwxt.cqut.edu.cn"
@@ -16,6 +32,7 @@ EXAM_PATH = "/jwglxt/kwgl/kscx_cxXsksxxIndex.html"
 EXAM_PAGE = f"https://{EXAM_HOST}{EXAM_PATH}?gnmkdm=N358105&layout=default"
 CHINA_TIME = timezone(timedelta(hours=8))
 FIELDS = ("kcmc", "kssj", "cdxqmc", "cdmc")
+logger = logging.getLogger("jwxt_automation")
 
 
 def _invalid_response() -> ServiceError:
@@ -114,10 +131,9 @@ def _check_response(response, login_page: str) -> None:
         raise _unavailable()
 
 
-def run_exam_pipeline(username: str, encrypted_password: str, query_id: str | None = None,
+def run_exam_pipeline(browser, username: str, encrypted_password: str, query_id: str | None = None,
                       query_started_at: float | None = None) -> dict:
-    from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
-    from FastAPI.jwxt_automation import _query_process_environment, build_env_config, login_browser, log_exam_query
+    from playwright.sync_api import TimeoutError as BrowserTimeout
 
     started_at = time.monotonic() if query_started_at is None else query_started_at
     config = build_env_config("prod")
@@ -137,48 +153,232 @@ def run_exam_pipeline(username: str, encrypted_password: str, query_id: str | No
         except ValueError as exc:
             raise _invalid_response() from exc
 
+    context = browser.new_context()
     try:
-        log_phase("browser_launch")
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, chromium_sandbox=True, env=_query_process_environment())
-            try:
-                page = browser.new_context().new_page()
-                log_phase("browser_login")
-                payload = {"name": username, "pwd": encrypted_password, "verifyCode": None,
-                           "universityId": "100005", "loginType": "login"}
-                login_browser(page, config.cas_login_page, config.cas_do_login, payload, timeout_ms)
-                page.goto(config.cas_login_page, wait_until="domcontentloaded", timeout=timeout_ms)
+        page = context.new_page()
+        log_phase("browser_login")
+        payload = {"name": username, "pwd": encrypted_password, "verifyCode": None,
+                   "universityId": "100005", "loginType": "login"}
+        login_browser(page, config.cas_login_page, config.cas_do_login, payload, timeout_ms)
+        page.goto(config.cas_login_page, wait_until="domcontentloaded", timeout=timeout_ms)
 
-                log_phase("wait_exam_response")
-                loaded = False
-                try:
-                    with page.expect_response(is_exam_response, timeout=min(4000, timeout_ms)) as pending:
-                        navigation = page.goto(EXAM_PAGE, wait_until="domcontentloaded", timeout=timeout_ms)
-                        if navigation is not None:
-                            _check_response(navigation, config.cas_login_page)
-                        if not _is_exam_url(page.url):
-                            raise _invalid_response()
-                        loaded = True
-                except BrowserTimeout:
-                    if not loaded:
-                        raise
-                    if _is_login_url(page.url, config.cas_login_page):
-                        raise _unavailable("教务系统会话已失效，请重新查询")
-                    with page.expect_response(is_exam_response, timeout=timeout_ms) as pending:
-                        page.locator("#search_go").click(timeout=timeout_ms)
+        log_phase("wait_exam_response")
+        loaded = False
+        try:
+            with page.expect_response(is_exam_response, timeout=min(4000, timeout_ms)) as pending:
+                navigation = page.goto(EXAM_PAGE, wait_until="domcontentloaded", timeout=timeout_ms)
+                if navigation is not None:
+                    _check_response(navigation, config.cas_login_page)
+                if not _is_exam_url(page.url):
+                    raise _invalid_response()
+                loaded = True
+        except BrowserTimeout:
+            if not loaded:
+                raise
+            if _is_login_url(page.url, config.cas_login_page):
+                raise _unavailable("教务系统会话已失效，请重新查询")
+            with page.expect_response(is_exam_response, timeout=timeout_ms) as pending:
+                page.locator("#search_go").click(timeout=timeout_ms)
 
-                def fetch_page(_page_number: int) -> object:
-                    log_phase("wait_exam_response")
-                    with page.expect_response(is_exam_response, timeout=timeout_ms) as next_response:
-                        page.locator('#pager [id="next_pager"]').click(timeout=timeout_ms)
-                    return response_body(next_response.value)
+        def fetch_page(_page_number: int) -> object:
+            log_phase("wait_exam_response")
+            with page.expect_response(is_exam_response, timeout=timeout_ms) as next_response:
+                page.locator('#pager [id="next_pager"]').click(timeout=timeout_ms)
+            return response_body(next_response.value)
 
-                exams = _collect_exam_pages(response_body(pending.value), fetch_page)
-                return {"generated_at": datetime.now(CHINA_TIME).isoformat(),
-                        "exams_complete": True, "exams": exams}
-            finally:
-                browser.close()
+        exams = _collect_exam_pages(response_body(pending.value), fetch_page)
+        return {"generated_at": datetime.now(CHINA_TIME).isoformat(),
+                "exams_complete": True, "exams": exams}
     except BrowserTimeout as exc:
         raise ServiceError(504, "pipeline_timeout", "考试查询超时，请稍后重试") from exc
-    except BrowserError as exc:
-        raise _unavailable() from exc
+    finally:
+        context.close()
+
+
+def _exam_worker_entry(connection) -> None:
+    if os.name != "nt":
+        os.setsid()
+    environment = _query_process_environment()
+    os.environ.clear()
+    os.environ.update(environment)
+
+    from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
+
+    playwright = browser = None
+    try:
+        while True:
+            try:
+                kwargs = connection.recv()
+            except EOFError:
+                break
+
+            reusable = True
+            try:
+                if browser is None or not browser.is_connected():
+                    log_exam_query(kwargs["query_id"], "phase", kwargs["query_started_at"], phase="browser_launch")
+                    if playwright is None:
+                        playwright = sync_playwright().start()
+                    browser = playwright.chromium.launch(headless=True, chromium_sandbox=True, env=environment)
+                outcome = {"data": run_exam_pipeline(browser, **kwargs)}
+            except ServiceError as exc:
+                outcome = {"status": exc.status_code, "code": exc.code, "message": exc.message}
+                reusable = exc.code != "pipeline_timeout"
+            except BrowserTimeout:
+                outcome = {"status": 504, "code": "pipeline_timeout", "message": "考试查询超时，请稍后重试"}
+                reusable = False
+            except BrowserError:
+                outcome = {"status": 502, "code": "upstream_unavailable", "message": "考试查询服务暂时不可用"}
+                reusable = False
+            except ValueError:
+                outcome = {"status": 400, "code": "invalid_request", "message": "请求参数不合法"}
+                reusable = False
+            except Exception:
+                logger.warning("exam_pipeline_failure")
+                outcome = {"status": 500, "code": "pipeline_failed", "message": "教务查询处理失败"}
+                reusable = False
+            finally:
+                del kwargs
+
+            connection.send((outcome, reusable))
+            del outcome
+            if not reusable:
+                break
+    except OSError:
+        pass
+    finally:
+        connection.close()
+        if browser is not None:
+            with suppress(BrowserError):
+                browser.close()
+        if playwright is not None:
+            with suppress(BrowserError):
+                playwright.stop()
+
+
+def _detached_browser_groups(worker_pid: int) -> set[int]:
+    """Playwright starts Chromium in a separate process group on Linux."""
+    if sys.platform != "linux":
+        return set()
+    groups = set()
+    excluded = {worker_pid, os.getpgrp()}
+    pending = [worker_pid]
+    while pending:
+        pid = pending.pop()
+        with suppress(OSError):
+            group = os.getpgid(pid)
+            if group not in excluded:
+                groups.add(group)
+            for task in Path(f"/proc/{pid}/task").iterdir():
+                with suppress(OSError):
+                    pending.extend(map(int, (task / "children").read_text().split()))
+    return groups
+
+
+class _ExamWorker:
+    def __init__(self, target: Callable) -> None:
+        context = multiprocessing.get_context("spawn")
+        self._connection, child = context.Pipe()
+        self._process = context.Process(target=target, args=(child,), daemon=True)
+        self._close_lock = threading.Lock()
+        self._closed = False
+        try:
+            self._process.start()
+        except BaseException:
+            self._connection.close()
+            raise
+        finally:
+            child.close()
+
+    def is_alive(self) -> bool:
+        with self._close_lock:
+            return not self._closed and self._process.is_alive()
+
+    def query(self, deadline: float, kwargs: dict) -> tuple[dict, bool]:
+        completion = Future()
+
+        def transfer() -> None:
+            try:
+                self._connection.send(kwargs)
+                outcome = self._connection.recv()
+            except Exception as exc:
+                completion.set_exception(exc)
+            else:
+                completion.set_result(outcome)
+
+        # A partial pipe message can block recv even when poll reports readable.
+        threading.Thread(target=transfer, daemon=True).start()
+        return completion.result(timeout=max(0, deadline - time.monotonic()))
+
+    def close(self, *, force: bool = False) -> None:
+        with self._close_lock:
+            if self._closed:
+                return
+            try:
+                if not force:
+                    self._connection.close()
+                    self._process.join(2)
+                if self._process.is_alive():
+                    for group in _detached_browser_groups(self._process.pid):
+                        with suppress(ProcessLookupError):
+                            os.killpg(group, signal.SIGKILL)
+                    _stop_process_tree(self._process)
+                self._process.close()
+            finally:
+                self._connection.close()
+                self._closed = True
+
+
+class ExamWorkerPool:
+    """Each caller already holds a shared JWXT pipeline slot."""
+
+    def __init__(self, target: Callable = _exam_worker_entry) -> None:
+        self._target = target
+        self._lock = threading.Lock()
+        self._workers: set[_ExamWorker] = set()
+        self._idle: list[_ExamWorker] = []
+        self._closed = False
+
+    def run(self, *, deadline: float, **kwargs) -> dict:
+        with self._lock:
+            if self._closed:
+                raise ServiceError(503, "service_busy", "服务繁忙，请稍后再试")
+            while self._idle and not self._idle[-1].is_alive():
+                stale = self._idle.pop()
+                stale.close()
+                self._workers.discard(stale)
+            worker = self._idle.pop() if self._idle else _ExamWorker(self._target)
+            self._workers.add(worker)
+
+        outcome = None
+        reusable = False
+        try:
+            try:
+                outcome, reusable = worker.query(deadline, kwargs)
+            except FutureTimeout:
+                raise ServiceError(504, "pipeline_timeout", "教务查询超时，请稍后重试") from None
+            except (EOFError, OSError):
+                raise ServiceError(500, "pipeline_failed", "教务查询处理失败") from None
+            if "data" in outcome:
+                return outcome["data"]
+            raise ServiceError(outcome["status"], outcome["code"], outcome["message"])
+        finally:
+            with self._lock:
+                reuse = reusable and not self._closed
+                if reuse:
+                    self._idle.append(worker)
+            if not reuse:
+                force = outcome is None or outcome.get("code") == "pipeline_timeout"
+                try:
+                    worker.close(force=force)
+                finally:
+                    with self._lock:
+                        self._workers.discard(worker)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            workers = list(self._workers)
+            self._idle.clear()
+            self._workers.clear()
+        for worker in workers:
+            worker.close()

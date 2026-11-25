@@ -1,12 +1,13 @@
 import unittest
+import time
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 from playwright.sync_api import TimeoutError as BrowserTimeout
 
-from FastAPI.exam_queries import EXAM_PAGE, normalize_exam_data, run_exam_pipeline
-from FastAPI.jwxt_automation import _pipeline_process_entry, login_browser
+from FastAPI.exam_queries import EXAM_PAGE, _exam_worker_entry, normalize_exam_data, run_exam_pipeline
+from FastAPI.jwxt_automation import login_browser
 from FastAPI.main import app
 from FastAPI.service_common import ServiceError
 
@@ -62,17 +63,21 @@ class ExamParsingTests(unittest.TestCase):
 
 class ExamDesktopPipelineTests(unittest.TestCase):
     def setUp(self):
-        playwright = self.enterContext(patch("playwright.sync_api.sync_playwright"))
-        self.browser = playwright.return_value.__enter__.return_value.chromium.launch.return_value
-        self.page = self.browser.new_context.return_value.new_page.return_value
-        self.page.evaluate.return_value = {"code": 200}
-        self.page.goto.side_effect = self.navigate
+        self.browser = Mock()
+        self.context = self.browser.new_context.return_value
+        self.page = self.context.new_page.return_value
+        self.configure_page(self.page)
 
-    def navigate(self, url, **kwargs):
-        self.page.url = url
-        return Mock(url=url, status=200, headers={})
+    def configure_page(self, page):
+        def navigate(url, **kwargs):
+            page.url = url
+            return Mock(url=url, status=200, headers={})
 
-    def run_pipeline(self, *bodies):
+        page.evaluate.return_value = {"code": 200}
+        page.goto.side_effect = navigate
+        return navigate
+
+    def set_exam_responses(self, page, *bodies):
         remaining = iter(bodies)
 
         @contextmanager
@@ -88,8 +93,11 @@ class ExamDesktopPipelineTests(unittest.TestCase):
             self.assertTrue(predicate(response))
             pending.value = response
 
-        self.page.expect_response.side_effect = expect_response
-        return run_exam_pipeline(username="student", encrypted_password="encrypted")
+        page.expect_response.side_effect = expect_response
+
+    def run_pipeline(self, *bodies):
+        self.set_exam_responses(self.page, *bodies)
+        return run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
 
     def test_desktop_session_uses_one_context_and_accepts_empty_result(self):
         result = self.run_pipeline(exam_page(current=0))
@@ -99,11 +107,43 @@ class ExamDesktopPipelineTests(unittest.TestCase):
         self.assertEqual("encrypted", self.page.evaluate.call_args.args[1]["payload"]["pwd"])
         self.assertEqual(EXAM_PAGE, self.page.goto.call_args.args[0])
         self.page.locator.assert_not_called()
-        self.browser.close.assert_called_once()
+        self.context.close.assert_called_once_with()
+
+    def test_worker_reuses_browser_but_closes_each_accounts_context(self):
+        other_context = Mock()
+        other_page = other_context.new_page.return_value
+        self.configure_page(other_page)
+        self.set_exam_responses(self.page, exam_page(exam_row(cdmc="A101")))
+        self.set_exam_responses(other_page, exam_page(exam_row(cdmc="B202")))
+        self.browser.new_context.side_effect = [self.context, other_context]
+        connection = Mock()
+        first = {"username": "student-a", "encrypted_password": "example-a",
+                 "query_id": None, "query_started_at": time.monotonic()}
+        second = {**first, "username": "student-b", "encrypted_password": "example-b"}
+        connection.recv.side_effect = [first, second, EOFError]
+        with patch.dict("os.environ"), patch("FastAPI.exam_queries.os.setsid", create=True), \
+                patch("playwright.sync_api.sync_playwright") as manager:
+            playwright = manager.return_value.start.return_value
+            playwright.chromium.launch.return_value = self.browser
+            _exam_worker_entry(connection)
+
+        playwright.chromium.launch.assert_called_once()
+        self.assertIs(playwright.chromium.launch.call_args.kwargs["chromium_sandbox"], True)
+        for page, context, credentials in ((self.page, self.context, first), (other_page, other_context, second)):
+            payload = page.evaluate.call_args.args[1]["payload"]
+            self.assertEqual((credentials["username"], credentials["encrypted_password"]),
+                             (payload["name"], payload["pwd"]))
+            context.close.assert_called_once_with()
+        outcomes = [call.args[0] for call in connection.send.call_args_list]
+        self.assertEqual(["A101", "B202"], [result["data"]["exams"][0]["room"] for result, _ in outcomes])
+        self.browser.close.assert_called_once_with()
+        playwright.stop.assert_called_once_with()
 
     def test_accepts_exam_post_when_navigation_returns_none(self):
+        original = self.page.goto.side_effect
+
         def navigate(url, **kwargs):
-            response = self.navigate(url, **kwargs)
+            response = original(url, **kwargs)
             return None if url == EXAM_PAGE else response
 
         self.page.goto.side_effect = navigate
@@ -131,7 +171,7 @@ class ExamDesktopPipelineTests(unittest.TestCase):
         with self.assertRaises(ServiceError) as error:
             self.run_pipeline(exam_page(exam_row(), total=2, size=1))
         self.assertEqual((504, "pipeline_timeout"), (error.exception.status_code, error.exception.code))
-        self.browser.close.assert_called_once()
+        self.context.close.assert_called_once_with()
 
     def test_repeated_or_incomplete_page_is_rejected(self):
         first = exam_page(exam_row(), total=2, size=1)
@@ -154,21 +194,13 @@ class ExamContractTests(unittest.TestCase):
             login_browser(page, "page", "login", payload, 20000)
         self.assertEqual(401, error.exception.status_code)
 
-    def test_process_dispatches_exam_without_term(self):
-        queue = Mock()
-        with patch("FastAPI.jwxt_automation.os.setsid", create=True), patch("FastAPI.exam_queries.run_exam_pipeline", return_value={"exams": []}) as pipeline, patch.dict("os.environ"):
-            _pipeline_process_entry(queue, {"operation": "exams", "username": "student", "encrypted_password": "encrypted"})
-        pipeline.assert_called_once_with(username="student", encrypted_password="encrypted")
-        self.assertTrue(queue.put.call_args.args[0]["ok"])
-
-    def test_endpoint_accepts_no_term_and_uses_shared_executor(self):
+    def test_endpoint_accepts_no_term_and_uses_exam_worker_pool(self):
         data = {"generated_at": "2026-11-15T08:00:00+08:00", "exams_complete": True, "exams": []}
-        with patch("FastAPI.jwxt_automation.run_pipeline_isolated", return_value=data) as pipeline:
-            response = TestClient(app).post("/api/jwxt/exams", json={"username": "exam-endpoint-test", "encrypted_password": "encrypted"})
+        with patch("FastAPI.exam_queries.ExamWorkerPool.run", return_value=data) as pipeline, TestClient(app) as client:
+            response = client.post("/api/jwxt/exams", json={"username": "exam-endpoint-test", "encrypted_password": "encrypted"})
+            self.assertEqual(422, client.post("/api/jwxt/exams", json={"username": "student"}).status_code)
         self.assertEqual({"success": True, "data": data}, response.json())
-        self.assertEqual("exams", pipeline.call_args.kwargs["operation"])
         self.assertNotIn("year_term", pipeline.call_args.kwargs)
-        self.assertEqual(422, TestClient(app).post("/api/jwxt/exams", json={"username": "student"}).status_code)
 
 
 if __name__ == "__main__":

@@ -13,34 +13,65 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+from functools import partial
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
 
 from FastAPI import jwxt_automation as jwxt
+from FastAPI.exam_queries import ExamWorkerPool
 from FastAPI.main import app
 
+from FastAPI.tests.test_jwxt_automation import process_running
 
-def synthetic_entry(result_queue, kwargs):
+
+def synthetic_entry(connection, shutdown_path=None):
     if os.name != "nt":
         os.setsid()
-    mode = kwargs.pop("synthetic_mode")
-    jwxt.log_exam_query(kwargs.get("query_id"), "phase", kwargs["query_started_at"], phase="synthetic_worker")
-    time.sleep(30 if mode == "timeout" else 1.2)
-    if mode == "error":
-        result_queue.put({"ok": False, "status": 502, "code": "upstream_unavailable", "message": "合成上游失败"})
-    else:
-        result_queue.put({"ok": True, "data": {"generated_at": "2026-11-15T00:00:00+08:00", "exams_complete": True, "exams": []}})
+    sequence = 0
+    try:
+        while True:
+            kwargs = connection.recv()
+            sequence += 1
+            mode = kwargs.pop("synthetic_mode", "success")
+            jwxt.log_exam_query(kwargs["query_id"], "phase", kwargs["query_started_at"], phase="synthetic_worker")
+            if mode == "timeout":
+                descendant = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                              start_new_session=os.name != "nt")
+                pid_path = pathlib.Path(os.environ["CQUT_EXAM_TEST_PIDS"])
+                pending = pid_path.with_suffix(".tmp")
+                pending.write_text(f"{os.getpid()},{descendant.pid}")
+                pending.replace(pid_path)
+                descendant.wait()
+            else:
+                time.sleep(1.2)
+            if mode == "error":
+                outcome = {"status": 502, "code": "upstream_unavailable", "message": "合成上游失败"}
+            else:
+                outcome = {"data": {"generated_at": "2026-11-15T00:00:00+08:00", "exams_complete": True, "exams": [],
+                                    "test_pid": os.getpid(), "test_sequence": sequence}}
+            connection.send((outcome, True))
+    except EOFError:
+        if shutdown_path is not None:
+            pathlib.Path(shutdown_path).write_text(str(os.getpid()))
+    finally:
+        connection.close()
 
 
-# Only the spawned test server selects a synthetic child target. The real
-# run_pipeline_isolated / Queue / Process / timeout and HTTP handlers still run.
+# The Uvicorn process selects a synthetic child target and runs the real pool.
 if os.getenv("CQUT_EXAM_SYNTHETIC_HTTP_TEST") == "1":
+    import FastAPI.main as service
+
     _mode = "success"
-    _real_runner = jwxt.run_pipeline_isolated
-    jwxt._pipeline_process_entry = synthetic_entry
 
-    def synthetic_runner(**kwargs):
-        return _real_runner(synthetic_mode=_mode, **kwargs)
+    class SyntheticPool(ExamWorkerPool):
+        def __init__(self):
+            super().__init__(target=synthetic_entry)
 
-    jwxt.run_pipeline_isolated = synthetic_runner
+        def run(self, **kwargs):
+            return super().run(synthetic_mode=_mode, **kwargs)
+
+    service.ExamWorkerPool = SyntheticPool
 
     @app.post("/__test__/mode/{mode}")
     def configure_mode(mode: str):
@@ -54,18 +85,24 @@ class ExamInflightHttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.directory.cleanup)
         cls.log_path = pathlib.Path(cls.directory.name) / "uvicorn.log"
+        cls.pid_path = pathlib.Path(cls.directory.name) / "timeout-pids"
         cls.log_file = cls.log_path.open("w", encoding="utf-8")
+        cls.addClassCleanup(cls.log_file.close)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         cls.base = f"http://127.0.0.1:{port}"
-        env = {**os.environ, "CQUT_EXAM_SYNTHETIC_HTTP_TEST": "1", "JWXT_PIPELINE_TIMEOUT_SEC": "10", "JWXT_RATE_LIMIT_PER_MINUTE": "600"}
+        env = {**os.environ, "CQUT_EXAM_SYNTHETIC_HTTP_TEST": "1", "CQUT_EXAM_TEST_PIDS": str(cls.pid_path),
+               "JWXT_PIPELINE_TIMEOUT_SEC": "10", "JWXT_RATE_LIMIT_PER_MINUTE": "600",
+               "JWXT_MAX_CONCURRENT_PIPELINES": "2"}
         cls.server = subprocess.Popen([
             sys.executable, "-m", "uvicorn", "FastAPI.tests.test_exam_inflight:app",
             "--host", "127.0.0.1", "--port", str(port), "--workers", "1", "--no-proxy-headers",
         ], cwd=pathlib.Path(__file__).resolve().parents[2], env=env,
             stdout=cls.log_file, stderr=subprocess.STDOUT)
+        cls.addClassCleanup(cls.stop_server)
         for _ in range(100):
             try:
                 urllib.request.urlopen(cls.base + "/health", timeout=.2).close()
@@ -74,20 +111,22 @@ class ExamInflightHttpTests(unittest.TestCase):
                 if cls.server.poll() is not None:
                     raise RuntimeError(cls.log_path.read_text(encoding="utf-8"))
                 time.sleep(.1)
-        cls.server.terminate()
-        cls.server.wait(10)
         raise RuntimeError("Synthetic HTTP server failed to start")
 
     @classmethod
-    def tearDownClass(cls):
-        cls.server.terminate()
+    def stop_server(cls):
+        if cls.server.poll() is not None:
+            return
+        if os.name == "nt":
+            # A warm worker can hold Uvicorn's log open after its parent exits.
+            subprocess.run(["taskkill", "/PID", str(cls.server.pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            cls.server.terminate()
         try:
             cls.server.wait(10)
         except subprocess.TimeoutExpired:
             cls.server.kill()
             cls.server.wait(5)
-        cls.log_file.close()
-        cls.directory.cleanup()
 
     def configure(self, mode):
         state = self.request("/__test__/mode/" + mode, {})[1]
@@ -131,7 +170,11 @@ class ExamInflightHttpTests(unittest.TestCase):
         self.assert_one_flight("done")
         first_id = self.events()[0]["query_id"]
         self.offset = len(self.log_path.read_text(encoding="utf-8"))
-        self.assertEqual(200, self.request("/api/jwxt/exams", payload)[0])
+        status, second = self.request("/api/jwxt/exams", payload)
+        self.assertEqual(200, status)
+        first, second = results[0][1]["data"], second["data"]
+        self.assertEqual(first["test_pid"], second["test_pid"])
+        self.assertEqual(first["test_sequence"] + 1, second["test_sequence"])
         self.assertNotEqual(first_id, self.events()[0]["query_id"])
 
     def test_failure_is_shared_and_next_call_can_run(self):
@@ -145,12 +188,24 @@ class ExamInflightHttpTests(unittest.TestCase):
 
     def test_hard_timeout_is_shared_and_releases_map_and_slots(self):
         payload = self.configure("timeout")
-        results = self.concurrent([payload] * 3)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            requests = executor.submit(self.concurrent, [payload] * 3)
+            while not self.pid_path.exists() and not requests.done():
+                time.sleep(.02)
+            pids = [int(pid) for pid in self.pid_path.read_text().split(",")]
+            self.assertTrue(all(process_running(pid) for pid in pids), pids)
+            results = requests.result()
         self.assertTrue(all(result == results[0] for result in results))
         self.assertEqual(504, results[0][0])
         self.assert_one_flight("error")
+        deadline = time.monotonic() + 3
+        while any(process_running(pid) for pid in pids) and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertFalse(any(process_running(pid) for pid in pids), pids)
         self.assertEqual({"active": 0, "slots": 2}, self.request("/__test__/mode/success", {})[1])
-        self.assertEqual(200, self.request("/api/jwxt/exams", payload)[0])
+        status, result = self.request("/api/jwxt/exams", payload)
+        self.assertEqual(200, status)
+        self.assertNotIn(result["data"]["test_pid"], pids)
 
     def test_different_credentials_for_same_account_do_not_share_or_get_409(self):
         payload = self.configure("success")
@@ -168,6 +223,20 @@ class ExamInflightHttpTests(unittest.TestCase):
         self.assertEqual(200, self.request("/api/jwxt/exams", payload)[0])
         self.assert_one_flight("done")
         self.assertEqual({"active": 0, "slots": 2}, self.request("/__test__/mode/success", {})[1])
+
+
+class ExamWorkerShutdownTests(unittest.TestCase):
+    def test_app_lifespan_closes_idle_worker_gracefully(self):
+        with tempfile.TemporaryDirectory() as directory:
+            finished = pathlib.Path(directory) / "finished"
+            worker_target = partial(synthetic_entry, shutdown_path=str(finished))
+            with patch("FastAPI.main.ExamWorkerPool", return_value=ExamWorkerPool(worker_target)), TestClient(app) as client:
+                response = client.post("/api/jwxt/exams", json={"username": "exam-shutdown", "encrypted_password": "synthetic"})
+                self.assertEqual(200, response.status_code)
+                pid = response.json()["data"]["test_pid"]
+                self.assertTrue(process_running(pid))
+            self.assertEqual(str(pid), finished.read_text())
+            self.assertFalse(process_running(pid))
 
 
 if __name__ == "__main__":
