@@ -167,7 +167,9 @@ docker run -d --name cqut-notice --restart unless-stopped \
 
 考试和调课共用现有并发、限流、请求体和进程超时设置。同账号、同凭据的考试请求只在查询进行中共享同一个结果或错误，完成后不在服务端缓存结果；不同凭据不会合并。等待方沿用首个请求建立的共同截止时间，默认最多 105 秒（查询预算加 15 秒清理裕量），失败后释放查询表和进程槽。客户端离开页面或断开连接不阻止正在运行的查询完成清理。
 
-运行日志由 `jwxt.query` 输出 JSON，包含 `operation: "exams"`、随机 `query_id`、`event` 和 `elapsed_ms`。生命周期事件为 `start`、`join`、`done`、`error`；阶段诊断使用 `event: "phase"` 和 `phase`，适用时附带 `status` 或 `error_code`。日志不记录账号、凭据或带票据 URL。现有 `/api/jwxt(/.*)?` 代理规则包含考试接口。离线测试覆盖字段解析、真实 Uvicorn HTTP 并发与进程隔离执行、共享错误和超时清理。
+服务按需启动隔离的考试工作进程，每个进程串行处理查询并复用 Chromium。每次查询使用独立浏览器上下文登录，查询结束即关闭该上下文。达到硬超时时清理工作进程及其浏览器子进程，其他请求可继续使用健康工作进程，服务关闭时回收所有考试工作进程。
+
+运行日志由 `jwxt.query` 输出 JSON，包含 `operation: "exams"`、随机 `query_id`、`event` 和 `elapsed_ms`。健康浏览器被复用时直接记录 `browser_login` 阶段。含 `browser_launch` 的查询为冷启动，可用两类查询的 `browser_login` 耗时比较进入登录的速度。日志在适用时附带 `status` 或 `error_code`，不记录账号、凭据或带票据 URL。现有 `/api/jwxt(/.*)?` 代理规则包含考试接口。
 
 ## 常见问题
 
