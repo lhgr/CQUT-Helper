@@ -62,9 +62,9 @@ class ExamInflightHttpTests(unittest.TestCase):
         cls.base = f"http://127.0.0.1:{port}"
         env = {**os.environ, "CQUT_EXAM_SYNTHETIC_HTTP_TEST": "1", "JWXT_PIPELINE_TIMEOUT_SEC": "10", "JWXT_RATE_LIMIT_PER_MINUTE": "600"}
         cls.server = subprocess.Popen([
-            sys.executable, "-m", "uvicorn", "FastAPI.test_exam_inflight:app",
+            sys.executable, "-m", "uvicorn", "FastAPI.tests.test_exam_inflight:app",
             "--host", "127.0.0.1", "--port", str(port), "--workers", "1", "--no-proxy-headers",
-        ], cwd=pathlib.Path(__file__).resolve().parent.parent, env=env,
+        ], cwd=pathlib.Path(__file__).resolve().parents[2], env=env,
             stdout=cls.log_file, stderr=subprocess.STDOUT)
         for _ in range(100):
             try:

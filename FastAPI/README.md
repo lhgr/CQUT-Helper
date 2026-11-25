@@ -187,5 +187,5 @@ docker run -d --name cqut-notice --restart unless-stopped \
 在仓库根目录运行，不访问学校上游：
 
 ```bash
-python -m unittest FastAPI.test_jwxt_automation FastAPI.test_public_boundaries FastAPI.test_exam_queries FastAPI.test_exam_inflight
+python -m unittest discover -s FastAPI/tests
 ```
