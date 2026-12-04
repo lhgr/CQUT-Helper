@@ -32,16 +32,6 @@ class UpdateManager {
     );
   }
 
-  /// Manual checks refresh the network and finish when the dialog closes.
-  Future<void> checkUpdate(
-    BuildContext context, {
-    bool showNoUpdateToast = false,
-  }) async {
-    final result = await fetchUpdate(forceRefresh: showNoUpdateToast);
-    if (!context.mounted) return;
-    await showFetchedUpdate(context, result, manual: showNoUpdateToast);
-  }
-
   /// False retains the startup result until its page can show a dialog.
   Future<bool> showFetchedUpdate(
     BuildContext context,

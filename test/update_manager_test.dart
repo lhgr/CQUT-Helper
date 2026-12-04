@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:cqut_helper/api/update/update_api.dart';
 import 'package:cqut_helper/manager/update_manager.dart';
 import 'package:cqut_helper/model/update_model.dart';
+import 'package:cqut_helper/pages/Settings/about_settings_page.dart';
 import 'package:cqut_helper/widgets/release_notes_markdown.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 UpdateFetchResult _result({Object? failure, String body = ''}) =>
     UpdateFetchResult(
@@ -36,41 +38,58 @@ void main() {
     );
   }
 
-  UpdateManager managerFor(UpdateFetchResult result, {List<bool>? requests}) =>
+  UpdateManager managerFor(UpdateFetchResult result) =>
       UpdateManager.forTesting(
-        fetchLatest: ({bool forceRefresh = false}) async {
-          requests?.add(forceRefresh);
-          return result;
-        },
+        fetchLatest: ({bool forceRefresh = false}) async => result,
         currentVersion: () async => '1.0.0',
       );
 
-  testWidgets('手动检查强制刷新并等待关闭，自动跳过手动已展示版本，手动可再次查看', (tester) async {
-    await openPage(tester);
+  testWidgets('关于页手动强制刷新，结果弹窗打开时停止转圈', (tester) async {
+    PackageInfo.setMockInitialValues(
+      appName: 'CQUT Helper',
+      packageName: 'top.dawndrizzle.cqut',
+      version: '1.0.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
     final requests = <bool>[];
     final result = _result();
-    final manager = managerFor(result, requests: requests);
-    var finished = false;
-    final checking = manager.checkUpdate(pageContext, showNoUpdateToast: true)
-      ..then((_) => finished = true);
-    await tester.pumpAndSettle();
+    final pending = Completer<UpdateFetchResult>();
+    final manager = UpdateManager.forTesting(
+      fetchLatest: ({bool forceRefresh = false}) {
+        requests.add(forceRefresh);
+        return pending.future;
+      },
+      currentVersion: () async => '1.0.0',
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: AboutSettingsPage(updateManager: manager)),
+    );
+    await tester.tap(find.text('检查更新'));
+    await tester.pump();
     expect(requests, [true]);
-    expect(finished, isFalse);
+    expect(find.text('检查中…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    pending.complete(result);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('发现新版本 v2.0.0'), findsOneWidget);
     expect(find.text('暂无更新说明'), findsOneWidget);
+    expect(find.text('检查更新'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
     await tester.tap(find.text('稍后'));
     await tester.pumpAndSettle();
-    await checking;
-    expect(finished, isTrue);
-    expect(await manager.showFetchedUpdate(pageContext, result), isTrue);
+    final aboutContext = tester.element(find.byType(AboutSettingsPage));
+    expect(await manager.showFetchedUpdate(aboutContext, result), isTrue);
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
 
-    final again = manager.checkUpdate(pageContext, showNoUpdateToast: true);
+    await tester.tap(find.text('检查更新'));
     await tester.pumpAndSettle();
     expect(find.text('发现新版本 v2.0.0'), findsOneWidget);
     await tester.tap(find.text('稍后'));
     await tester.pumpAndSettle();
-    await again;
     expect(requests, [true, true]);
   });
 
@@ -81,7 +100,11 @@ void main() {
     await manager.showFetchedUpdate(pageContext, result);
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
-    final showing = manager.checkUpdate(pageContext, showNoUpdateToast: true);
+    final showing = manager.showFetchedUpdate(
+      pageContext,
+      result,
+      manual: true,
+    );
     await tester.pumpAndSettle();
     expect(find.text('上次获取的版本日志 v2.0.0'), findsOneWidget);
     expect(find.textContaining('本次刷新失败'), findsOneWidget);
@@ -94,10 +117,12 @@ void main() {
 
   testWidgets('手动失败没有缓存时显示失败提示', (tester) async {
     await openPage(tester);
-    final manager = managerFor(
-      const UpdateFetchResult(info: null, fromCache: false, failure: 'offline'),
+    const result = UpdateFetchResult(
+      info: null,
+      fromCache: false,
+      failure: 'offline',
     );
-    await manager.checkUpdate(pageContext, showNoUpdateToast: true);
+    await managerFor(result).showFetchedUpdate(pageContext, result, manual: true);
     await tester.pump();
     expect(find.text('检查更新失败，请稍后重试'), findsOneWidget);
     expect(find.byType(AlertDialog), findsNothing);

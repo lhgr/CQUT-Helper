@@ -1,3 +1,4 @@
+import 'package:cqut_helper/api/update/update_api.dart';
 import 'package:cqut_helper/manager/update_manager.dart';
 import 'package:cqut_helper/pages/Mine/mine_about_dialog.dart';
 import 'package:cqut_helper/utils/ios_release.dart';
@@ -6,7 +7,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 class AboutSettingsPage extends StatefulWidget {
-  const AboutSettingsPage({super.key});
+  const AboutSettingsPage({super.key, this.updateManager});
+
+  final UpdateManager? updateManager;
 
   @override
   State<AboutSettingsPage> createState() => _AboutSettingsPageState();
@@ -99,13 +102,17 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
 
   Future<void> _checkForUpdate() async {
     if (_isCheckingUpdate) return;
+    final manager = widget.updateManager ?? UpdateManager();
     setState(() => _isCheckingUpdate = true);
+    final UpdateFetchResult result;
     try {
-      await UpdateManager().checkUpdate(context, showNoUpdateToast: true);
+      result = await manager.fetchUpdate(forceRefresh: true);
     } finally {
       if (mounted) {
         setState(() => _isCheckingUpdate = false);
       }
     }
+    if (!mounted) return;
+    await manager.showFetchedUpdate(context, result, manual: true);
   }
 }
