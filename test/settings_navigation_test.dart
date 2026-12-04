@@ -347,6 +347,133 @@ void main() {
     );
   });
 
+  testWidgets('已保存课表背景可直接取色，再次选择沿用已保存的色值', (tester) async {
+    final image = File('lib/assets/Icon.png').absolute;
+    SharedPreferences.setMockInitialValues({
+      ScheduleSettingsManager.backgroundImagePathKey: image.path,
+      ScheduleSettingsManager.analyzedBackgroundBrightnessKey: 'light',
+    });
+    final manager = ThemeManager();
+    await manager.init();
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: AppSettingsPage(
+          initialScope: SettingsScheduleScope(userId: '', yearTerm: ''),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final appearanceEntry = find.text('外观与启动');
+    await tester.ensureVisible(appearanceEntry);
+    await tester.tap(appearanceEntry);
+    await tester.pumpAndSettle();
+
+    final entry = find.widgetWithText(
+      RadioListTile<ThemeColorSource>,
+      '课表背景取色',
+    );
+    expect(
+      tester.widget<RadioListTile<ThemeColorSource>>(entry).enabled,
+      isTrue,
+    );
+    expect(manager.scheduleBackgroundColor, isNull);
+
+    await tester.runAsync(() async {
+      await tester.tap(entry);
+      await tester.pump();
+      expect(
+        tester
+            .widget<CircularProgressIndicator>(
+              find.byType(CircularProgressIndicator),
+            )
+            .semanticsLabel,
+        '正在提取主题色',
+      );
+      expect(manager.colorSource, ThemeColorSource.system);
+      final timeout = Stopwatch()..start();
+      while (!tester.widget<RadioListTile<ThemeColorSource>>(entry).enabled! &&
+          timeout.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+    });
+    await tester.pumpAndSettle();
+
+    expect(manager.colorSource, ThemeColorSource.scheduleBackground);
+    final color = manager.scheduleBackgroundColor;
+    expect(color, isNotNull);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getInt('schedule_background_theme_color'), color!.toARGB32());
+
+    await tester.tap(find.text('系统自动取色'));
+    await tester.pumpAndSettle();
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(manager.colorSource, ThemeColorSource.scheduleBackground);
+    expect(manager.scheduleBackgroundColor, color);
+    await manager.init();
+    expect(manager.colorSource, ThemeColorSource.scheduleBackground);
+    expect(manager.scheduleBackgroundColor, color);
+  });
+
+  testWidgets('未保存课表背景时取色选项禁用', (tester) async {
+    await ThemeManager().init();
+    await tester.pumpWidget(
+      const MaterialApp(home: AppearanceStartupSettingsPage()),
+    );
+    await tester.pumpAndSettle();
+
+    final entry = find.widgetWithText(
+      RadioListTile<ThemeColorSource>,
+      '课表背景取色',
+    );
+    expect(
+      tester.widget<RadioListTile<ThemeColorSource>>(entry).enabled,
+      isFalse,
+    );
+    expect(find.text('请先在课表设置中保存背景图片'), findsOneWidget);
+  });
+
+  testWidgets('保存的课表背景读不到时保留当前主题且可以重试', (tester) async {
+    final missingImage = File('test/missing_schedule_background.png').absolute;
+    SharedPreferences.setMockInitialValues({
+      ScheduleSettingsManager.backgroundImagePathKey: missingImage.path,
+      ScheduleSettingsManager.analyzedBackgroundBrightnessKey: 'light',
+      'theme_color_source': ThemeColorSource.custom.name,
+      'custom_color': Colors.teal.toARGB32(),
+    });
+    final manager = ThemeManager();
+    await manager.init();
+    await tester.pumpWidget(
+      const MaterialApp(home: AppearanceStartupSettingsPage()),
+    );
+    await tester.pumpAndSettle();
+
+    final entry = find.widgetWithText(
+      RadioListTile<ThemeColorSource>,
+      '课表背景取色',
+    );
+    final message = find.text('背景取色失败，请重试');
+    await tester.runAsync(() async {
+      await tester.tap(entry);
+      final timeout = Stopwatch()..start();
+      while (message.evaluate().isEmpty &&
+          timeout.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+    });
+    await tester.pumpAndSettle();
+
+    expect(message, findsOneWidget);
+    expect(manager.colorSource, ThemeColorSource.custom);
+    expect(manager.activeSeedColor.toARGB32(), Colors.teal.toARGB32());
+    expect(
+      tester.widget<RadioListTile<ThemeColorSource>>(entry).enabled,
+      isTrue,
+    );
+  });
+
   testWidgets('长按手动选择颜色会解锁并应用 Wing', (tester) async {
     await ThemeManager().init();
     await tester.pumpWidget(

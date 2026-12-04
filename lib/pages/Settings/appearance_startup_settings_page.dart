@@ -1,5 +1,7 @@
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/theme_manager.dart';
+import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/background_color_extractor.dart';
 import 'package:cqut_helper/widgets/app_select_field.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,6 +17,7 @@ class _AppearanceStartupSettingsPageState
     extends State<AppearanceStartupSettingsPage> {
   final ScheduleSettingsManager _settingsManager = ScheduleSettingsManager();
   bool _loading = true;
+  bool _extractingBackgroundColor = false;
   int _defaultHomeTab = 1;
 
   static const List<Color> _colors = [
@@ -58,6 +61,7 @@ class _AppearanceStartupSettingsPageState
   }
 
   Future<void> _unlockWingColor() async {
+    if (_extractingBackgroundColor) return;
     final themeManager = ThemeManager();
     final newlyUnlocked = await themeManager.unlockWingColor();
     await themeManager.setCustomColor(ThemeManager.wingColor);
@@ -67,6 +71,49 @@ class _AppearanceStartupSettingsPageState
         content: Text(newlyUnlocked ? 'Wing 已解锁 · #FF98A1' : 'Wing 已经解锁并应用'),
       ),
     );
+  }
+
+  Future<void> _selectColorSource(ThemeColorSource? source) async {
+    if (source == null || _extractingBackgroundColor) return;
+    final themeManager = ThemeManager();
+    if (source != ThemeColorSource.scheduleBackground ||
+        themeManager.canUseScheduleBackgroundColor) {
+      await themeManager.setColorSource(source);
+      return;
+    }
+
+    final path =
+        ScheduleSettingsManager.cachedLayoutSettings.backgroundImagePath;
+    if (path == null || path.isEmpty) return;
+    final previousSource = themeManager.colorSource;
+    setState(() => _extractingBackgroundColor = true);
+    try {
+      Color? color;
+      try {
+        color = await BackgroundColorExtractor.extractFromPath(path);
+      } on Exception catch (error, stackTrace) {
+        AppLogger.I.logOperationFailure(
+          'AppearanceSettings',
+          'extract background theme color failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      if (!mounted ||
+          themeManager.colorSource != previousSource ||
+          ScheduleSettingsManager.cachedLayoutSettings.backgroundImagePath !=
+              path) {
+        return;
+      }
+      if (color == null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('背景取色失败，请重试')));
+        return;
+      }
+      await themeManager.applyScheduleBackgroundColor(color);
+    } finally {
+      if (mounted) setState(() => _extractingBackgroundColor = false);
+    }
   }
 
   @override
@@ -83,6 +130,9 @@ class _AppearanceStartupSettingsPageState
         listenable: ThemeManager(),
         builder: (context, _) {
           final themeManager = ThemeManager();
+          final backgroundPath =
+              ScheduleSettingsManager.cachedLayoutSettings.backgroundImagePath;
+          final hasBackground = backgroundPath?.isNotEmpty ?? false;
           final availableColors = [
             ..._colors,
             if (themeManager.wingColorUnlocked) ThemeManager.wingColor,
@@ -121,37 +171,49 @@ class _AppearanceStartupSettingsPageState
                 elevation: 0,
                 child: RadioGroup<ThemeColorSource>(
                   groupValue: themeManager.colorSource,
-                  onChanged: (source) {
-                    if (source != null) themeManager.setColorSource(source);
-                  },
+                  onChanged: _selectColorSource,
                   child: Column(
                     children: [
-                      const RadioListTile(
-                        title: Text('系统自动取色'),
-                        subtitle: Text('使用设备壁纸生成的动态配色'),
+                      RadioListTile(
+                        title: const Text('系统自动取色'),
+                        subtitle: const Text('使用设备壁纸生成的动态配色'),
                         value: ThemeColorSource.system,
-                        secondary: Icon(Icons.auto_awesome_outlined),
+                        enabled: !_extractingBackgroundColor,
+                        secondary: const Icon(Icons.auto_awesome_outlined),
                       ),
                       RadioListTile(
                         title: const Text('课表背景取色'),
                         subtitle: Text(
-                          themeManager.canUseScheduleBackgroundColor
+                          !hasBackground
+                              ? '请先在课表设置中保存背景图片'
+                              : themeManager.canUseScheduleBackgroundColor
                               ? '使用已从课表背景图片提取的颜色'
-                              : '请先在课表设置中选择背景图片并完成取色',
+                              : '从已保存的课表背景图片提取主题色',
                         ),
                         value: ThemeColorSource.scheduleBackground,
-                        enabled: themeManager.canUseScheduleBackgroundColor,
-                        secondary: _ColorDot(
-                          color: themeManager.scheduleBackgroundColor,
-                        ),
+                        enabled: hasBackground && !_extractingBackgroundColor,
+                        secondary: _extractingBackgroundColor
+                            ? const SizedBox.square(
+                                dimension: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  semanticsLabel: '正在提取主题色',
+                                ),
+                              )
+                            : _ColorDot(
+                                color: themeManager.scheduleBackgroundColor,
+                              ),
                       ),
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
-                        onLongPress: _unlockWingColor,
+                        onLongPress: _extractingBackgroundColor
+                            ? null
+                            : _unlockWingColor,
                         child: RadioListTile(
                           title: const Text('手动选择颜色'),
                           subtitle: const Text('使用下方选择的固定主题颜色'),
                           value: ThemeColorSource.custom,
+                          enabled: !_extractingBackgroundColor,
                           secondary: _ColorDot(color: themeManager.customColor),
                         ),
                       ),
@@ -174,8 +236,11 @@ class _AppearanceStartupSettingsPageState
                                   selected: selected,
                                   label: isWing ? 'Wing 主题颜色' : '选择主题颜色',
                                   child: InkWell(
-                                    onTap: () =>
-                                        themeManager.setCustomColor(color),
+                                    onTap: _extractingBackgroundColor
+                                        ? null
+                                        : () => themeManager.setCustomColor(
+                                            color,
+                                          ),
                                     customBorder: const CircleBorder(),
                                     child: Container(
                                       width: 42,
