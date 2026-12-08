@@ -76,9 +76,9 @@ if os.getenv("CQUT_EXAM_SYNTHETIC_HTTP_TEST") == "1":
     @app.post("/__test__/mode/{mode}")
     def configure_mode(mode: str):
         global _mode
-        assert not jwxt._exam_inflight
+        assert not jwxt._inflight
         _mode = mode
-        return {"active": len(jwxt._exam_inflight), "slots": jwxt._pipeline_slots._value}
+        return {"active": len(jwxt._inflight), "slots": jwxt._pipeline_slots._value}
 
 
 class ExamInflightHttpTests(unittest.TestCase):
