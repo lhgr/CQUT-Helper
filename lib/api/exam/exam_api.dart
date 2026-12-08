@@ -28,6 +28,7 @@ class ExamApi {
     try {
       final response = await _dio.post<dynamic>(
         '$baseUrl/api/jwxt/exams',
+        options: Options(extra: {DioLogInterceptor.forwardRequestId: true}),
         data: {'username': username, 'encrypted_password': encryptedPassword},
       );
       final body = response.data;

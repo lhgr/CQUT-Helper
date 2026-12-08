@@ -1,4 +1,5 @@
 import unittest
+import json
 import os
 import sys
 import subprocess
@@ -13,7 +14,9 @@ from FastAPI.main import app, health
 from FastAPI.service_common import ServiceError
 from pydantic import ValidationError
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
+from FastAPI import jwxt_automation as jwxt
 from FastAPI.jwxt_automation import (
     JwxtAutomation,
     PipelineRequest,
@@ -165,6 +168,69 @@ class NoticeRequestReuseTests(unittest.TestCase):
         self.assertEqual(3, result["counts"]["pending_total"])
 
 
+class NoticeTimingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.payload = PipelineRequest(
+            username="notice-test-account", encrypted_password="notice-test-secret", year_term="2026-2027-1",
+        )
+        self.request = Request({"type": "http", "client": ("192.0.2.101", 123), "headers": [],
+                                "query_string": b""})
+
+    def events(self, records):
+        events = [json.loads(record.getMessage()) for record in records]
+        events = [event for event in events if "request_id" not in event]
+        self.assertEqual({"notices"}, {event["operation"] for event in events})
+        query_ids = {event["query_id"] for event in events}
+        self.assertEqual(1, len(query_ids))
+        self.assertRegex(next(iter(query_ids)), r"^[0-9a-f]{32}$")
+        elapsed = [event["elapsed_ms"] for event in events]
+        self.assertEqual(sorted(elapsed), elapsed)
+        self.assertNotIn(self.payload.username, str(events))
+        self.assertNotIn(self.payload.encrypted_password, str(events))
+        return events
+
+    async def test_http_success_links_request_and_worker_timing(self):
+        empty = {"items": [], "totalResult": 0}
+        session = Mock()
+        session.get.return_value.status_code = 200
+        session.post.side_effect = [
+            Mock(status_code=200, json=Mock(return_value=body))
+            for body in ({"code": 200}, empty, empty)
+        ]
+
+        def run_worker_inline(**kwargs):
+            result_queue = Mock()
+            with patch.dict(os.environ), patch.object(jwxt.os, "setsid", create=True):
+                _pipeline_process_entry(result_queue, kwargs)
+            return result_queue.put.call_args.args[0]["data"]
+
+        with patch.object(jwxt.requests, "Session", return_value=session), \
+                patch.object(jwxt, "run_pipeline_isolated", side_effect=run_worker_inline), \
+                self.assertLogs("jwxt.query") as logs:
+            outcome = await fetch_term_schedule_notices(self.payload, self.request)
+
+        self.assertTrue(outcome["data"]["term_schedule_notices_complete"])
+        events = self.events(logs.records)
+        self.assertEqual(
+            ["start", "worker_enter", "http_login_start", "http_login_done", "http_probe_hit",
+             "pending_done", "read_done", "done"],
+            [event.get("phase", event["event"]) for event in events],
+        )
+        self.assertEqual(200, events[-1]["status"])
+
+    async def test_unknown_error_code_is_omitted_from_timing_log(self):
+        failure = ServiceError(502, "private-url-in-code", "private-url-in-message")
+        with patch.object(jwxt, "run_pipeline_isolated", side_effect=failure), \
+                self.assertLogs("jwxt.query") as logs, self.assertRaises(ServiceError) as raised:
+            await fetch_term_schedule_notices(self.payload, self.request)
+
+        self.assertIs(failure, raised.exception)
+        events = self.events(logs.records)
+        self.assertEqual(["start", "error"], [event["event"] for event in events])
+        self.assertEqual(502, events[-1]["status"])
+        self.assertNotIn("private-url", str(events))
+
+
 class SecurityBoundaryTests(unittest.TestCase):
     def test_unified_service_exposes_both_routers(self) -> None:
         paths = set(app.openapi()["paths"])
@@ -307,11 +373,13 @@ class PipelineIntegrityTests(unittest.TestCase):
         fake.TimeoutError = TimeoutError
         browser = playwright.chromium.launch.return_value
         browser.new_context.side_effect = RuntimeError("context failed")
-        client = JwxtAutomation("student", "encrypted", "test")
+        report_phase = Mock()
+        client = JwxtAutomation("student", "encrypted", "test", report_phase=report_phase)
         try:
             with patch.object(client, "capture_signed_urls_requests", side_effect=RuntimeError("requests failed")), patch.dict(sys.modules, {"playwright.sync_api": fake}):
                 with self.assertRaisesRegex(RuntimeError, "context failed"):
                     client.capture_signed_urls()
+            report_phase.assert_called_once_with("browser_fallback")
             browser.close.assert_called_once()
             self.assertTrue(playwright.chromium.launch.call_args.kwargs["chromium_sandbox"])
             self.assertTrue(playwright.chromium.launch.call_args.kwargs["headless"])

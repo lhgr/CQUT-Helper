@@ -169,7 +169,15 @@ docker run -d --name cqut-notice --restart unless-stopped \
 
 服务按需启动隔离的考试工作进程，每个进程串行处理查询并复用 Chromium。每次查询使用独立浏览器上下文登录，查询结束即关闭该上下文。达到硬超时时清理工作进程及其浏览器子进程，其他请求可继续使用健康工作进程，服务关闭时回收所有考试工作进程。
 
-运行日志由 `jwxt.query` 输出 JSON，包含 `operation: "exams"`、随机 `query_id`、`event` 和 `elapsed_ms`。健康浏览器被复用时直接记录 `browser_login` 阶段。含 `browser_launch` 的查询为冷启动，可用两类查询的 `browser_login` 耗时比较进入登录的速度。日志在适用时附带 `status` 或 `error_code`，不记录账号、凭据或带票据 URL。现有 `/api/jwxt(/.*)?` 代理规则包含考试接口。
+现有 `/api/jwxt(/.*)?` 代理规则包含考试接口。
+
+### 查询日志
+
+`jwxt.query` 输出 JSON，`operation` 为 `exams` 或 `notices`。每次实际执行使用随机 `query_id`，阶段事件的 `elapsed_ms` 从独立查询的 `start` 起累计。用 `done`、`error` 统计实际执行的结果和耗时。日志在适用时附带 `status` 或 `error_code`，不记录账号、凭据或 URL。
+
+- 客户端每次 HTTP POST 尝试可在 URL 查询参数传入 `request_id`，用于关联 Cloudflare Tunnel 取消日志的 `dest`。服务端接受 32 位小写十六进制 ID，缺失或无效时生成一个。准入时记录 `request_start`（首个请求）或 `join`（等待方），并记录对应的 `query_id`。每个通过参数校验的请求在处理结束时记录 `request_end`，角色为 `leader`、`join` 或 `rejected`，耗时从该 HTTP handler 开始累计。409、429、503 准入拒绝没有独立查询 ID。等待方自身超时记录 `join_wait_timeout`。handler 任务被取消时记录 `request_cancelled`，没有 HTTP 状态码。422 在进入 handler 前返回。`request_end` 表示 handler 已达到终态，客户端接收情况仍取决于传输链路。
+- 考试含 `browser_launch` 时为冷启动。健康浏览器被复用时直接记录 `browser_login` 阶段。
+- 调课从 `worker_enter` 开始记录子进程阶段。HTTP 登录用 `http_login_start` 与 `http_login_done`，探测成功记录 `http_probe_hit`，进入浏览器回退记录 `browser_fallback`，采集完成记录 `browser_capture_done`。待阅、已阅数据分别在 `pending_done`、`read_done` 记录完成。
 
 ## 常见问题
 

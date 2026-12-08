@@ -145,7 +145,10 @@ class ExamInflightHttpTests(unittest.TestCase):
 
     def concurrent(self, payloads):
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(payloads)) as executor:
-            return list(executor.map(lambda payload: self.request("/api/jwxt/exams", payload), payloads))
+            return list(executor.map(
+                lambda payload: self.request("/api/jwxt/exams?request_id=" + uuid.uuid4().hex, payload),
+                payloads,
+            ))
 
     def events(self):
         raw = self.log_path.read_text(encoding="utf-8")[self.offset:]
@@ -160,6 +163,13 @@ class ExamInflightHttpTests(unittest.TestCase):
         self.assertEqual(1, sum(event["event"] == terminal for event in events))
         self.assertEqual(1, sum(event.get("phase") == "synthetic_worker" for event in events))
         self.assertEqual(1, len({event["query_id"] for event in events}))
+        starts = {event["request_id"]: event for event in events if event["event"] in {"request_start", "join"}}
+        ends = {event["request_id"]: event for event in events if event["event"] == "request_end"}
+        self.assertEqual(starts.keys(), ends.keys())
+        self.assertEqual(1, sum(event["role"] == "leader" for event in starts.values()))
+        for request_id, end in ends.items():
+            self.assertEqual(starts[request_id]["role"], end["role"])
+            self.assertEqual(next(event["status"] for event in events if event["event"] == terminal), end["status"])
 
     def test_concurrent_success_shares_worker_and_does_not_cache_completed_result(self):
         payload = self.configure("success")
