@@ -33,6 +33,13 @@ EXAM_PAGE = f"https://{EXAM_HOST}{EXAM_PATH}?gnmkdm=N358105&layout=default"
 CHINA_TIME = timezone(timedelta(hours=8))
 FIELDS = ("kcmc", "kssj", "cdxqmc", "cdmc")
 EXAM_AUTO_REQUEST_GRACE_SECONDS = 1
+SLOW_EXAM_DOM_SECONDS = 1
+_DOM_RESOURCE_TYPES = ("script", "link", "css", "img", "font", "fetch", "xmlhttprequest", "other")
+_DOM_TIMING_FIELDS = (
+    "document_to_dom_ms", "document_to_interactive_ms", "interactive_to_dom_ms", "dom_callbacks_ms",
+    "resource_overlap_ms", "long_task_overlap_ms", "long_frame_overlap_ms", "long_frame_script_overlap_ms",
+    *(f"{kind}_{field}" for kind in _DOM_RESOURCE_TYPES for field in ("count", "overlap_ms")),
+)
 logger = logging.getLogger("jwxt_automation")
 
 
@@ -132,9 +139,152 @@ def _check_response(response, login_page: str) -> None:
         raise _unavailable()
 
 
+def _observe_navigation(page, url: str, phase: str, log_phase: Callable) -> None:
+    from playwright.sync_api import Error as BrowserError
+
+    first_response = False
+    final_request = None
+
+    def on_response(response) -> None:
+        nonlocal first_response, final_request
+        request = response.request
+        if request.resource_type != "document" or not request.is_navigation_request():
+            return
+        try:
+            if request.frame != page.main_frame:
+                return
+        except BrowserError:
+            # Some navigation requests are emitted before a frame is available.
+            return
+        original = request
+        while original.redirected_from is not None:
+            original = original.redirected_from
+        if original.url != url:
+            return
+        if not first_response:
+            first_response = True
+            log_phase(f"{phase}_first_response", response.status)
+        if response.status not in (301, 302, 303, 307, 308) or not response.headers.get("location"):
+            final_request = request
+            log_phase(f"{phase}_final_response", response.status)
+
+    def on_request_finished(request) -> None:
+        if final_request is not None and request == final_request:
+            log_phase(f"{phase}_document_finished")
+
+    # Keep observing until the page closes so a late network event can follow DOMContentLoaded.
+    page.on("response", on_response)
+    page.on("requestfinished", on_request_finished)
+
+
+def _observe_exam_dom_timing(page, log_phase: Callable) -> None:
+    prefix = "cqut-exam-dom-timing:"
+
+    def on_console(message) -> None:
+        if message.type != "debug" or not message.text.startswith(prefix) or len(message.text) > 2048:
+            return
+        try:
+            timing = json.loads(message.text[len(prefix):])
+        except ValueError:
+            return
+        if not isinstance(timing, dict):
+            return
+        metrics = {
+            name: timing[name] for name in _DOM_TIMING_FIELDS
+            if type(timing.get(name)) is int and 0 <= timing[name] <= 1_000_000
+        }
+        if metrics:
+            log_phase("exam_page_dom_timing", metrics=metrics)
+
+    # The page reports asynchronously. Query completion never waits for this sample.
+    script = """({types, examPage, thresholdMs, prefix}) => {
+        const expected = new URL(examPage);
+        if (window.top !== window || location.origin !== expected.origin || location.pathname !== expected.pathname)
+            return;
+        function report() {
+            const navigation = performance.getEntriesByType("navigation")[0];
+            if (!navigation || !navigation.responseEnd || !navigation.domContentLoadedEventStart)
+                return;
+            const {responseEnd, domInteractive, domContentLoadedEventStart, domContentLoadedEventEnd} = navigation;
+            const start = responseEnd;
+            const end = domContentLoadedEventStart;
+            if ((domContentLoadedEventEnd || end) - start < thresholdMs)
+                return;
+            const ms = (value) => Math.round(Math.max(0, value));
+            const timing = {
+                document_to_dom_ms: ms(end - start),
+                document_to_interactive_ms: ms(domInteractive - start),
+                interactive_to_dom_ms: ms(end - domInteractive),
+            };
+            if (domContentLoadedEventEnd)
+                timing.dom_callbacks_ms = ms(domContentLoadedEventEnd - end);
+
+            function coverage(intervals) {
+                let lastEnd = start;
+                let total = 0;
+                intervals.sort((left, right) => left[0] - right[0]);
+                for (const [begin, finish] of intervals) {
+                    const left = Math.max(start, lastEnd, begin);
+                    const right = Math.min(end, finish);
+                    if (right > left) {
+                        total += right - left;
+                        lastEnd = right;
+                    }
+                }
+                return ms(total);
+            }
+
+            const resources = Object.fromEntries(types.map((type) => [type, []]));
+            for (const resource of performance.getEntriesByType("resource")) {
+                if (resource.fetchStart >= end || resource.responseEnd <= start)
+                    continue;
+                const type = types.includes(resource.initiatorType) ? resource.initiatorType : "other";
+                resources[type].push([resource.fetchStart, resource.responseEnd]);
+            }
+            for (const type of types) {
+                timing[type + "_count"] = resources[type].length;
+                timing[type + "_overlap_ms"] = coverage(resources[type]);
+            }
+            timing.resource_overlap_ms = coverage(Object.values(resources).flat());
+
+            function buffered(type) {
+                if (!globalThis.PerformanceObserver?.supportedEntryTypes?.includes(type))
+                    return null;
+                const observer = new PerformanceObserver(() => {});
+                observer.observe({type, buffered: true});
+                const entries = observer.takeRecords();
+                observer.disconnect();
+                return entries;
+            }
+            const tasks = buffered("longtask");
+            if (tasks)
+                timing.long_task_overlap_ms = coverage(tasks.map(
+                    (task) => [task.startTime, task.startTime + task.duration]
+                ));
+            const frames = buffered("long-animation-frame");
+            if (frames) {
+                timing.long_frame_overlap_ms = coverage(frames.map(
+                    (frame) => [frame.startTime, frame.startTime + frame.duration]
+                ));
+                timing.long_frame_script_overlap_ms = coverage(frames.flatMap(
+                    (frame) => frame.scripts.map((script) => [script.startTime, script.startTime + script.duration])
+                ));
+            }
+            console.debug(prefix + JSON.stringify(timing));
+        }
+        addEventListener("DOMContentLoaded", () => setTimeout(report, 0), {once: true});
+    }"""
+    options = json.dumps(
+        {"types": _DOM_RESOURCE_TYPES, "examPage": EXAM_PAGE,
+         "thresholdMs": SLOW_EXAM_DOM_SECONDS * 1000, "prefix": prefix}
+    )
+    page.on("console", on_console)
+    page.add_init_script(f"({script})({options});")
+
+
 def run_exam_pipeline(browser, username: str, encrypted_password: str, query_id: str | None = None,
                       query_started_at: float | None = None, deadline: float | None = None) -> dict:
-    from playwright.sync_api import TimeoutError as BrowserTimeout
+    from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout
 
     started_at = time.monotonic() if query_started_at is None else query_started_at
     deadline = started_at + 90 if deadline is None else deadline
@@ -147,8 +297,8 @@ def run_exam_pipeline(browser, username: str, encrypted_password: str, query_id:
             raise BrowserTimeout()
         return milliseconds if maximum is None else min(milliseconds, maximum)
 
-    def log_phase(phase: str, status: int | None = None) -> None:
-        log_exam_query(query_id, "phase", started_at, phase=phase, status=status)
+    def log_phase(phase: str, status: int | None = None, *, metrics: dict[str, int] | None = None) -> None:
+        log_exam_query(query_id, "phase", started_at, phase=phase, status=status, metrics=metrics)
 
     exam_request = exam_response = None
     request_failed = False
@@ -195,29 +345,43 @@ def run_exam_pipeline(browser, username: str, encrypted_password: str, query_id:
         log_phase("exam_response", response.status)
         _check_response(response, config.cas_login_page)
         try:
-            return response.json()
+            body = response.json()
         except ValueError as exc:
             raise _invalid_response() from exc
+        log_phase("exam_response_body_done")
+        return body
 
+    log_phase("browser_context_start")
     context = browser.new_context()
     try:
+        log_phase("browser_context_done")
         page = context.new_page()
+        log_phase("browser_page_done")
         log_phase("browser_login")
         payload = {"name": username, "pwd": encrypted_password, "verifyCode": None,
                    "universityId": "100005", "loginType": "login"}
-        login_browser(page, config.cas_login_page, config.cas_do_login, payload, timeout_ms)
+        login_browser(page, config.cas_login_page, config.cas_do_login, payload, timeout_ms, on_phase=log_phase)
+        log_phase("cas_service_navigation_start")
+        _observe_navigation(page, config.cas_login_page, "cas_service_navigation", log_phase)
         page.goto(config.cas_login_page, wait_until="domcontentloaded", timeout=timeout_ms)
+        log_phase("cas_service_navigation_done")
 
         log_phase("wait_exam_response")
         page.on("request", on_request)
         page.on("response", on_response)
         page.on("requestfailed", on_request_failed)
+        if query_id is not None:
+            with suppress(BrowserError):
+                _observe_exam_dom_timing(page, log_phase)
+        log_phase("exam_page_navigation_start")
+        _observe_navigation(page, EXAM_PAGE, "exam_page_navigation", log_phase)
         navigation = page.goto(EXAM_PAGE, wait_until="domcontentloaded", timeout=remaining_ms(deadline, timeout_ms))
         dom_at = time.monotonic()
         if navigation is not None:
             _check_response(navigation, config.cas_login_page)
         if not _is_exam_url(page.url):
             raise _invalid_response()
+        log_phase("exam_page_navigation_done")
 
         if exam_request is None:
             with suppress(BrowserTimeout):
@@ -264,12 +428,15 @@ def run_exam_pipeline(browser, username: str, encrypted_password: str, query_id:
             return response_body(next_response.value)
 
         exams = _collect_exam_pages(response_body(response), fetch_page)
+        log_phase("exam_pages_done")
         return {"generated_at": datetime.now(CHINA_TIME).isoformat(),
                 "exams_complete": True, "exams": exams}
     except BrowserTimeout as exc:
         raise ServiceError(504, "pipeline_timeout", "考试查询超时，请稍后重试") from exc
     finally:
+        log_phase("browser_context_close_start")
         context.close()
+        log_phase("browser_context_close_done")
 
 
 def _exam_worker_entry(connection) -> None:
@@ -423,12 +590,15 @@ class ExamWorkerPool:
                 stale = self._idle.pop()
                 stale.close()
                 self._workers.discard(stale)
+            other_active_workers = len(self._workers) - len(self._idle)
             worker = self._idle.pop() if self._idle else _ExamWorker(self._target)
             self._workers.add(worker)
 
         outcome = None
         reusable = False
         try:
+            log_exam_query(kwargs["query_id"], "phase", kwargs["query_started_at"],
+                           phase="exam_worker_acquired", metrics={"other_exam_workers_active": other_active_workers})
             try:
                 outcome, reusable = worker.query(deadline, {**kwargs, "deadline": deadline})
             except FutureTimeout:

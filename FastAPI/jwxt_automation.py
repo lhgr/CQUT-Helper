@@ -43,15 +43,15 @@ query_logger.propagate = False
 
 def log_exam_query(query_id: Optional[str], event: str, started_at: float, *,
                    phase: Optional[str] = None, status: Optional[int] = None,
-                   error_code: Optional[str] = None) -> None:
+                   error_code: Optional[str] = None, metrics: Optional[Dict[str, int]] = None) -> None:
     _log_query("exams", query_id, event, started_at, phase=phase, status=status,
-               error_code=error_code)
+               error_code=error_code, metrics=metrics)
 
 
 def _log_query(operation: str, query_id: Optional[str], event: str, started_at: float, *,
                phase: Optional[str] = None, status: Optional[int] = None,
                error_code: Optional[str] = None, request_id: Optional[str] = None,
-               role: Optional[str] = None) -> None:
+               role: Optional[str] = None, metrics: Optional[Dict[str, int]] = None) -> None:
     """Lifecycle diagnostics deliberately contain no identity or upstream URL."""
     if query_id is None and request_id is None:
         return
@@ -70,12 +70,17 @@ def _log_query(operation: str, query_id: Optional[str], event: str, started_at: 
         fields["status"] = status
     if error_code is not None:
         fields["error_code"] = error_code
+    if metrics:
+        fields["metrics"] = metrics
     query_logger.info(json.dumps(fields, ensure_ascii=False))
 
 
-def login_browser(page: Any, login_page: str, do_login: str, payload: Dict[str, Any], timeout_ms: int) -> None:
+def login_browser(page: Any, login_page: str, do_login: str, payload: Dict[str, Any], timeout_ms: int,
+                  *, on_phase: Optional[Callable[[str], None]] = None) -> None:
     """Establish UIS cookies in the browser without asking for plaintext passwords."""
     page.goto(login_page, wait_until="domcontentloaded", timeout=timeout_ms)
+    if on_phase is not None:
+        on_phase("cas_login_page_loaded")
     result = page.evaluate(
         """async ({url, payload}) => {
             const response = await fetch(url, {
@@ -87,6 +92,8 @@ def login_browser(page: Any, login_page: str, do_login: str, payload: Dict[str, 
         }""",
         {"url": do_login, "payload": payload},
     )
+    if on_phase is not None:
+        on_phase("cas_auth_post_completed")
     if not isinstance(result, dict) or result.get("code") != 200:
         raise ServiceError(401, "authentication_failed", "统一认证失败，请检查登录信息")
 
