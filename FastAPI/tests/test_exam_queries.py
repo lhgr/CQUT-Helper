@@ -177,6 +177,72 @@ class ExamDesktopPipelineTests(unittest.TestCase):
                          [(row["course_name"], row["room"]) for row in result["exams"]])
         self.assertIs(result["exams_complete"], True)
 
+    def test_logs_first_network_response_before_page_navigation_finishes(self):
+        navigate = self.page.goto.side_effect
+        response = self.exam_response(exam_page(), url=f"{EXAM_PAGE}&ticket=synthetic-ticket")
+        emit = self.page.emit
+        clock = [time.monotonic()]
+        navigation_count = 0
+
+        def document(url, *, frame=None, redirected_from=None):
+            return Mock(url=url, resource_type="document", redirected_from=redirected_from,
+                        frame=self.page.main_frame if frame is None else frame,
+                        is_navigation_request=Mock(return_value=True))
+
+        def receive_during_navigation(url, **kwargs):
+            nonlocal navigation_count
+            navigation_count += 1
+            if url == EXAM_PAGE:
+                iframe = document(url, frame=Mock())
+                emit("response", Mock(request=iframe, status=418, headers={}))
+                emit("requestfinished", iframe)
+                exam_document = document(url)
+                emit("response", Mock(request=exam_document, status=200, headers={}))
+                emit("request", Mock(url=EXAM_PAGE, method="GET"))
+                clock[0] += 5
+                self.emit_exam_response(self.page, response)
+                emit("requestfinished", exam_document)
+            elif navigation_count == 2:
+                initial = document(url)
+                destination = "https://jwxt.cqut.edu.cn/?ticket=synthetic-ticket"
+                emit("response", Mock(request=initial, status=302, headers={"location": destination}))
+                emit("requestfinished", initial)
+                final = document(destination, redirected_from=initial)
+                emit("response", Mock(request=final, status=200, headers={}))
+                emit("requestfinished", final)
+            return navigate(url, **kwargs)
+
+        self.page.goto.side_effect = receive_during_navigation
+        with (
+            patch("FastAPI.exam_queries.log_exam_query") as log,
+            patch("FastAPI.exam_queries.time.monotonic", side_effect=lambda: clock[0]),
+        ):
+            result = run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
+
+        self.assertIs(result["exams_complete"], True)
+        self.page.locator.assert_not_called()
+        self.page.wait_for_event.assert_not_called()
+        self.assertEqual(
+            [
+                "browser_context_start", "browser_context_done", "browser_page_done", "browser_login",
+                "cas_login_page_loaded",
+                "cas_auth_post_completed", "cas_service_navigation_start",
+                "cas_service_navigation_first_response", "cas_service_navigation_final_response",
+                "cas_service_navigation_document_finished", "cas_service_navigation_done",
+                "wait_exam_response", "exam_page_navigation_start",
+                "exam_page_navigation_first_response", "exam_page_navigation_final_response",
+                "first_exam_network_request", "first_exam_network_response", "exam_page_navigation_document_finished",
+                "exam_page_navigation_done", "exam_response", "exam_response_body_done", "exam_pages_done",
+                "browser_context_close_start", "browser_context_close_done",
+            ],
+            [call.kwargs["phase"] for call in log.call_args_list],
+        )
+        status_by_phase = {call.kwargs["phase"]: call.kwargs["status"] for call in log.call_args_list}
+        self.assertEqual(302, status_by_phase["cas_service_navigation_first_response"])
+        self.assertEqual(200, status_by_phase["cas_service_navigation_final_response"])
+        self.assertEqual(200, status_by_phase["first_exam_network_response"])
+        self.assertNotIn("synthetic-ticket", str(log.call_args_list))
+
     def test_queries_when_page_does_not_load_results_automatically(self):
         response = self.exam_response(exam_page(exam_row()))
 
@@ -292,6 +358,31 @@ class ExamDesktopPipelineTests(unittest.TestCase):
         clicks = self.page.locator.return_value.click.call_args_list
         self.assertEqual([True, False], [call.kwargs.get("trial", False) for call in clicks])
 
+    def test_dom_diagnostics_are_passive_and_emit_only_allowed_metrics(self):
+        response = self.exam_response(exam_page())
+
+        def dispatch():
+            self.page.emit("console", Mock(type="debug", text='another page message'))
+            self.page.emit("console", Mock(
+                type="debug", text='cqut-exam-dom-timing:{"document_to_dom_ms":1200,"script_count":2,'
+                                   '"private_url":"synthetic-private","link_count":true,"img_count":-1}',
+            ))
+            self.emit_exam_response(self.page, response)
+
+        self.page.exam_navigation_action = dispatch
+        with (
+            patch("FastAPI.exam_queries.SLOW_EXAM_DOM_SECONDS", 0),
+            patch("FastAPI.exam_queries.log_exam_query") as log,
+        ):
+            result = run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted",
+                                       query_id="synthetic-query")
+        self.assertTrue(result["exams_complete"])
+        self.page.add_init_script.assert_called_once()
+        self.page.evaluate.assert_called_once()  # Only CAS login evaluates explicitly.
+        samples = [call.kwargs["metrics"] for call in log.call_args_list
+                   if call.kwargs["phase"] == "exam_page_dom_timing"]
+        self.assertEqual([{"document_to_dom_ms": 1200, "script_count": 2}], samples)
+
     def test_collects_all_pages_before_marking_complete(self):
         with patch("FastAPI.exam_queries.log_exam_query") as log:
             result = self.run_pipeline(exam_page(exam_row(), total=3, size=1),
@@ -328,9 +419,11 @@ class ExamContractTests(unittest.TestCase):
         login_browser(page, "https://uis.cqut.edu.cn/login", "https://uis.cqut.edu.cn/doLogin", payload, 20000)
         self.assertEqual(payload, page.evaluate.call_args.args[1]["payload"])
         page.evaluate.return_value = {"code": 30006}
+        phases = []
         with self.assertRaises(ServiceError) as error:
-            login_browser(page, "page", "login", payload, 20000)
+            login_browser(page, "page", "login", payload, 20000, on_phase=phases.append)
         self.assertEqual(401, error.exception.status_code)
+        self.assertEqual(["cas_login_page_loaded", "cas_auth_post_completed"], phases)
 
     def test_endpoint_accepts_no_term_and_uses_exam_worker_pool(self):
         data = {"generated_at": "2026-11-15T08:00:00+08:00", "exams_complete": True, "exams": []}
