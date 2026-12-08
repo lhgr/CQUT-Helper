@@ -53,12 +53,17 @@ abstract final class AppTheme {
     required String? fontFamily,
   }) {
     final isDark = colorScheme.brightness == Brightness.dark;
+    final platform = defaultTargetPlatform;
+    final androidSystemFont = platform == TargetPlatform.android
+        ? 'sans-serif'
+        : null;
     final typography = Typography.material2021(
-      platform: defaultTargetPlatform,
+      platform: platform,
       colorScheme: colorScheme,
     );
     final defaultBodyFont =
         (isDark ? typography.white : typography.black).bodyMedium?.fontFamily;
+    final customFontFallback = androidSystemFont ?? defaultBodyFont;
     final base = ThemeData(
       useMaterial3: true,
       materialTapTargetSize: MaterialTapTargetSize.padded,
@@ -66,10 +71,10 @@ abstract final class AppTheme {
       brightness: colorScheme.brightness,
       colorScheme: colorScheme,
       typography: typography,
-      fontFamily: fontFamily,
-      fontFamilyFallback: fontFamily == null || defaultBodyFont == null
+      fontFamily: fontFamily ?? androidSystemFont,
+      fontFamilyFallback: fontFamily == null || customFontFallback == null
           ? null
-          : [defaultBodyFont],
+          : [customFontFallback],
     );
     final subtleBorder = colorScheme.outlineVariant.withAlpha(
       strengthenedSurfaceContrast ? (isDark ? 150 : 180) : (isDark ? 112 : 150),
