@@ -55,11 +55,13 @@ class MyApp extends StatelessWidget {
               lightScheme,
               strengthenSurfaceContrast: usesLightDynamicColor,
               predictiveBackEnabled: predictiveBackEnabled,
+              fontFamily: themeManager.customFontFamily,
             );
             final darkTheme = AppTheme.dark(
               darkScheme,
               strengthenSurfaceContrast: usesDarkDynamicColor,
               predictiveBackEnabled: predictiveBackEnabled,
+              fontFamily: themeManager.customFontFamily,
             );
 
             return MaterialApp(

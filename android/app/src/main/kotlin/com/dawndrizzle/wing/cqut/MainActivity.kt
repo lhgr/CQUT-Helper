@@ -15,7 +15,10 @@ import android.os.BatteryManager
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -30,10 +33,12 @@ class MainActivity : FlutterActivity() {
   private val documentChannelName = "cqut/documents"
   private val createDocumentRequestCode = 4201
   private val openDocumentRequestCode = 4202
+  private val openFontRequestCode = 4203
   private var navigationChannel: MethodChannel? = null
   private var pendingWidgetNavigation: Map<String, Any?>? = null
   private var pendingDocumentResult: MethodChannel.Result? = null
   private var pendingDocumentContent: String? = null
+  private var pendingFontMaxBytes = 0
 
   override fun onResume() {
     super.onResume()
@@ -103,6 +108,30 @@ class MainActivity : FlutterActivity() {
             type = mimeType
           }
           startActivityForResult(intent, openDocumentRequestCode)
+        }
+        "pickCustomFont" -> {
+          val maxBytes = call.argument<Int>("maxBytes")
+          if (maxBytes == null || maxBytes <= 0) {
+            result.error("INVALID_ARGS", "缺少字体文件大小上限", null)
+            return@setMethodCallHandler
+          }
+          val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+              "font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-otf",
+              "application/vnd.ms-opentype", "application/octet-stream",
+            ))
+          }
+          pendingFontMaxBytes = maxBytes
+          pendingDocumentResult = result
+          try {
+            startActivityForResult(intent, openFontRequestCode)
+          } catch (error: RuntimeException) {
+            pendingDocumentResult = null
+            pendingFontMaxBytes = 0
+            result.error("document_unavailable", "无法显示文件选择器", null)
+          }
         }
         else -> result.notImplemented()
       }
@@ -436,17 +465,26 @@ class MainActivity : FlutterActivity() {
 
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
     super.onActivityResult(requestCode, resultCode, data)
-    if (requestCode != createDocumentRequestCode && requestCode != openDocumentRequestCode) {
+    if (requestCode != createDocumentRequestCode && requestCode != openDocumentRequestCode &&
+      requestCode != openFontRequestCode
+    ) {
       return
     }
     val result = pendingDocumentResult ?: return
-    pendingDocumentResult = null
+    val maxFontBytes = pendingFontMaxBytes
+    pendingFontMaxBytes = 0
     if (resultCode != RESULT_OK || data?.data == null) {
+      pendingDocumentResult = null
       pendingDocumentContent = null
       result.success(null)
       return
     }
     val uri = data.data!!
+    if (requestCode == openFontRequestCode) {
+      readFontDocument(uri, maxFontBytes, result)
+      return
+    }
+    pendingDocumentResult = null
     try {
       if (requestCode == createDocumentRequestCode) {
         val content = pendingDocumentContent ?: ""
@@ -471,6 +509,54 @@ class MainActivity : FlutterActivity() {
       pendingDocumentContent = null
       result.error("DOCUMENT_FAILED", error.toString(), null)
     }
+  }
+
+  private fun readFontDocument(uri: Uri, maxBytes: Int, result: MethodChannel.Result) {
+    fun complete(reply: () -> Unit) {
+      runOnUiThread {
+        pendingDocumentResult = null
+        reply()
+      }
+    }
+
+    Thread {
+      try {
+        val displayName = contentResolver.query(
+          uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        val fileName = (displayName ?: uri.lastPathSegment.orEmpty()).substringAfterLast('/')
+        val extension = fileName.substringAfterLast('.', "").lowercase()
+        if (extension != "ttf" && extension != "otf") {
+          complete { result.error("font_type_unsupported", "请选择 TTF 或 OTF 字体文件", null) }
+          return@Thread
+        }
+
+        val stream = contentResolver.openInputStream(uri)
+          ?: throw IOException("cannot open font document for reading")
+        val bytes = stream.use { input ->
+          val output = ByteArrayOutputStream()
+          val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+          var count = input.read(buffer)
+          while (count != -1) {
+            if (count > maxBytes - output.size()) {
+              return@use null
+            }
+            output.write(buffer, 0, count)
+            count = input.read(buffer)
+          }
+          output.toByteArray()
+        }
+        if (bytes == null) {
+          complete {
+            result.error("font_too_large", "字体文件不能超过 ${maxBytes / (1024 * 1024)} MB", null)
+          }
+        } else {
+          complete { result.success(mapOf("fileName" to fileName, "bytes" to bytes)) }
+        }
+      } catch (error: Exception) {
+        complete { result.error("document_read_error", "无法读取字体文件", null) }
+      }
+    }.start()
   }
 
   private fun parseWidgetNavigation(intent: Intent?): Map<String, Any?>? {

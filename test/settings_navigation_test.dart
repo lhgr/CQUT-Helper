@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
@@ -9,6 +10,7 @@ import 'package:cqut_helper/pages/Settings/schedule_courses_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/schedule_layout_preview.dart';
 import 'package:cqut_helper/pages/Settings/settings_schedule_scope.dart';
 import 'package:cqut_helper/pages/Settings/sync_diagnostics_page.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -504,5 +506,98 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(ThemeManager().predictiveBackDisabled, isTrue);
+  });
+
+  testWidgets('取消字体选择后恢复设置入口并保留默认字体', (tester) async {
+    final manager = ThemeManager();
+    await manager.init();
+    const channel = MethodChannel('cqut/documents');
+    final selection = Completer<Object?>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) {
+      expect(call.method, 'pickCustomFont');
+      return selection.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await tester.pumpWidget(
+      const MaterialApp(home: AppearanceStartupSettingsPage()),
+    );
+    await tester.pumpAndSettle();
+
+    final entry = find.widgetWithText(ListTile, '自定义字体');
+    await _ensureSettingsTargetVisible(tester, entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.text('恢复默认字体'), findsNothing);
+
+    await tester.tap(find.text('选择字体文件'));
+    await tester.pump();
+    expect(tester.widget<ListTile>(entry).enabled, isFalse);
+
+    selection.complete(null);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(entry).enabled, isTrue);
+    expect(find.text('默认字体'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(manager.customFontName, isNull);
+  });
+
+  testWidgets('外观页可导入字体并恢复默认字体', (tester) async {
+    const fileName = 'MaterialIcons-Regular.otf';
+    const documentChannel = MethodChannel('cqut/documents');
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final manager = ThemeManager();
+    await manager.init();
+    final supportDirectory = Directory.systemTemp.createTempSync('cqut-font-');
+    addTearDown(() => supportDirectory.deleteSync(recursive: true));
+    final fontData = (await tester.runAsync(
+      () => rootBundle.load('fonts/$fileName'),
+    ))!;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(documentChannel, (call) async {
+      expect(call.method, 'pickCustomFont');
+      return {'fileName': fileName, 'bytes': Uint8List.sublistView(fontData)};
+    });
+    messenger.setMockMethodCallHandler(pathChannel, (call) async {
+      expect(call.method, 'getApplicationSupportDirectory');
+      return supportDirectory.path;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(documentChannel, null);
+      messenger.setMockMethodCallHandler(pathChannel, null);
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(home: AppearanceStartupSettingsPage()),
+    );
+    await tester.pumpAndSettle();
+    final entry = find.widgetWithText(ListTile, '自定义字体');
+    await _ensureSettingsTargetVisible(tester, entry);
+
+    Future<void> selectAction(String title) async {
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text(title));
+        await tester.pump();
+        final timeout = Stopwatch()..start();
+        while (!tester.widget<ListTile>(entry).enabled &&
+            timeout.elapsed < const Duration(seconds: 5)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
+      });
+      expect(tester.widget<ListTile>(entry).enabled, isTrue);
+      await tester.pumpAndSettle();
+    }
+
+    await selectAction('选择字体文件');
+    expect(find.text(fileName), findsOneWidget);
+    expect(manager.customFontFamily, isNotNull);
+
+    await selectAction('恢复默认字体');
+    expect(find.text('默认字体'), findsOneWidget);
+    expect(manager.customFontFamily, isNull);
   });
 }

@@ -2,7 +2,9 @@ import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/theme_manager.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/background_color_extractor.dart';
+import 'package:cqut_helper/utils/document_file_service.dart';
 import 'package:cqut_helper/widgets/app_select_field.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 class AppearanceStartupSettingsPage extends StatefulWidget {
@@ -18,6 +20,7 @@ class _AppearanceStartupSettingsPageState
   final ScheduleSettingsManager _settingsManager = ScheduleSettingsManager();
   bool _loading = true;
   bool _extractingBackgroundColor = false;
+  bool _updatingFont = false;
   int _defaultHomeTab = 1;
 
   static const List<Color> _colors = [
@@ -113,6 +116,80 @@ class _AppearanceStartupSettingsPageState
       await themeManager.applyScheduleBackgroundColor(color);
     } finally {
       if (mounted) setState(() => _extractingBackgroundColor = false);
+    }
+  }
+
+  Future<void> _showCustomFontActions() async {
+    if (_updatingFont) return;
+    final themeManager = ThemeManager();
+    final action = await showModalBottomSheet<_CustomFontAction>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.file_open_outlined),
+                title: const Text('选择字体文件'),
+                subtitle: const Text('支持 TTF 和 OTF 文件'),
+                onTap: () =>
+                    Navigator.of(sheetContext)
+                        .pop(_CustomFontAction.chooseFile),
+              ),
+              if (themeManager.customFontName != null)
+                ListTile(
+                  leading: const Icon(Icons.restart_alt_rounded),
+                  title: const Text('恢复默认字体'),
+                  onTap: () =>
+                      Navigator.of(sheetContext).pop(_CustomFontAction.reset),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (action == null || !mounted || _updatingFont) return;
+
+    setState(() => _updatingFont = true);
+    try {
+      switch (action) {
+        case _CustomFontAction.chooseFile:
+          final font = await DocumentFileService.pickCustomFont();
+          if (font != null) {
+            await themeManager.setCustomFont(
+              fileName: font.fileName,
+              bytes: font.bytes,
+            );
+          }
+        case _CustomFontAction.reset:
+          await themeManager.resetCustomFont();
+      }
+    } catch (error, stackTrace) {
+      AppLogger.I.logOperationFailure(
+        'AppearanceSettings',
+        'update custom font failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (!mounted) return;
+      final message = switch ((action, error)) {
+        (_CustomFontAction.reset, _) => '恢复默认字体失败，请重试',
+        (
+          _,
+          PlatformException(code: 'font_too_large', message: final message?),
+        ) =>
+          message,
+        (_, PlatformException(code: 'font_type_unsupported')) ||
+        (_, FormatException()) => '请选择有效的 TTF 或 OTF 字体文件',
+        _ => '导入字体失败，请重试',
+      };
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      if (mounted) setState(() => _updatingFont = false);
     }
   }
 
@@ -276,6 +353,30 @@ class _AppearanceStartupSettingsPageState
                 ),
               ),
               const SizedBox(height: 24),
+              Card(
+                elevation: 0,
+                child: ListTile(
+                  leading: const Icon(Icons.font_download_outlined),
+                  title: const Text('自定义字体'),
+                  subtitle: Text(
+                    themeManager.customFontName ?? '默认字体',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: _updatingFont
+                      ? const SizedBox.square(
+                          dimension: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            semanticsLabel: '正在更新字体',
+                          ),
+                        )
+                      : const Icon(Icons.chevron_right_rounded),
+                  enabled: !_updatingFont,
+                  onTap: _updatingFont ? null : _showCustomFontActions,
+                ),
+              ),
+              const SizedBox(height: 24),
               Text('启动', style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(height: 8),
               Card(
@@ -326,6 +427,8 @@ class _AppearanceStartupSettingsPageState
     );
   }
 }
+
+enum _CustomFontAction { chooseFile, reset }
 
 class _ColorDot extends StatelessWidget {
   final Color? color;

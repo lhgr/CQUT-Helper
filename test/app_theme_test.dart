@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/theme/app_theme_catalog.dart';
 import 'package:cqut_helper/theme/schedule_course_card_theme.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -56,6 +58,59 @@ void main() {
   });
 
   for (final brightness in Brightness.values) {
+    test('自定义字体沿用到 ${brightness.name} 主题的控件', () {
+      final scheme = ColorScheme.fromSeed(
+        seedColor: Colors.teal,
+        brightness: brightness,
+      );
+      final build = brightness == Brightness.light
+          ? AppTheme.light
+          : AppTheme.dark;
+      final standard = build(scheme);
+      final custom = build(scheme, fontFamily: 'Custom');
+      final expectedFallback = standard.textTheme.bodyMedium!.fontFamily;
+
+      expect(custom.textTheme.bodyMedium!.fontFamily, 'Custom');
+      expect(
+        custom.textTheme.bodyMedium!.fontFamilyFallback,
+        contains(expectedFallback),
+      );
+      expect(custom.appBarTheme.titleTextStyle!.fontFamily, 'Custom');
+      expect(
+        custom.filledButtonTheme.style!.textStyle!.resolve({})!.fontFamily,
+        'Custom',
+      );
+      expect(
+        custom.navigationBarTheme.labelTextStyle!.resolve({})!.fontFamily,
+        'Custom',
+      );
+    });
+
+    test('iOS ${brightness.name} 主题保留平台字体与自定义回退', () {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        final scheme = ColorScheme.fromSeed(
+          seedColor: Colors.teal,
+          brightness: brightness,
+        );
+        final build = brightness == Brightness.light
+            ? AppTheme.light
+            : AppTheme.dark;
+
+        final standard = build(scheme);
+        final custom = build(scheme, fontFamily: 'Custom');
+
+        expect(custom.textTheme.bodyMedium!.fontFamily, 'Custom');
+        expect(
+          custom.textTheme.bodyMedium!.fontFamilyFallback,
+          contains(standard.textTheme.bodyMedium!.fontFamily),
+        );
+      } finally {
+        debugDefaultTargetPlatformOverride = previousPlatform;
+      }
+    });
+
     test('${brightness.name} 主题在增强表面和选择状态保持文字可读', () {
       final scheme = ColorScheme.fromSeed(
         seedColor: Colors.teal,
