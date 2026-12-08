@@ -1,6 +1,7 @@
 import asyncio
 import os
 import threading
+import time
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from starlette.requests import Request
@@ -71,28 +72,107 @@ class PublicBoundaryTests(unittest.TestCase):
         self.assertFalse(limiter.allow('c',0))
         self.assertEqual(2,len(limiter._events))
 
-    def test_same_account_term_does_not_spawn_twice(self):
-        payload=jwxt.PipelineRequest(username='parallel-test',encrypted_password='secret',year_term='2026-2027-1')
-        entered,release=threading.Event(),threading.Event()
-        errors=[]
-        def pipeline(**kwargs):
-            self.assertTrue(kwargs['headless']);self.assertEqual('prod',kwargs['env_name'])
-            entered.set();release.wait(2);return {}
-        def invoke():
-            try: jwxt.fetch_term_schedule_notices(payload,self.request('192.0.2.88'))
-            except Exception as exc: errors.append(exc)
-        with patch.object(jwxt,'run_pipeline_isolated',side_effect=pipeline) as run:
-            worker=threading.Thread(target=invoke);worker.start()
-            try:
-                self.assertTrue(entered.wait(1))
-                with self.assertRaises(ServiceError) as error: jwxt.fetch_term_schedule_notices(payload,self.request('192.0.2.89'))
-                self.assertEqual('query_in_progress',error.exception.code)
-            finally: release.set();worker.join()
-            self.assertEqual(1,run.call_count)
-            self.assertEqual([],errors)
-
     def test_value_error_never_returns_upstream_text(self):
         result=Mock()
         with patch.dict(os.environ),patch.object(jwxt.os,'setsid',create=True),patch.object(jwxt,'run_pipeline',side_effect=ValueError('private-url-password')):
             jwxt._pipeline_process_entry(result,{})
         self.assertNotIn('private',str(result.put.call_args))
+
+
+class NoticeFlightTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.loop = asyncio.get_running_loop()
+        self.payload = jwxt.PipelineRequest(username="private-account", encrypted_password="private-credential",
+                                            year_term="2026-2027-1")
+        self.entered = asyncio.Event()
+        self.joined = asyncio.Event()
+        self.release = threading.Event()
+        self.failure = None
+        limiter = jwxt.SlidingWindowRateLimiter(1, 60)
+        self.patch_state = patch.multiple(jwxt, _rate_limiter=limiter,
+                                         _account_limiter=jwxt.SlidingWindowRateLimiter(6, 60),
+                                         _pipeline_slots=threading.BoundedSemaphore(1),
+                                         _inflight={})
+        self.patch_state.start()
+        self.addCleanup(self.patch_state.stop)
+        wrap_future = asyncio.wrap_future
+
+        def signal_join(*args, **kwargs):
+            self.joined.set()
+            return wrap_future(*args, **kwargs)
+
+        wrap = patch.object(asyncio, "wrap_future", side_effect=signal_join)
+        wrap.start()
+        self.addCleanup(wrap.stop)
+
+    async def query(self, *, payload=None, peer="192.0.2.88"):
+        request = Request({"type": "http", "client": (peer, 123), "headers": []})
+        return await jwxt.fetch_term_schedule_notices(payload or self.payload, request)
+
+    def pipeline(self, **kwargs):
+        self.assertTrue(kwargs["headless"])
+        self.assertEqual("prod", kwargs["env_name"])
+        self.loop.call_soon_threadsafe(self.entered.set)
+        self.assertTrue(self.release.wait(5))
+        if self.failure:
+            raise self.failure
+        return {"generated_at": "synthetic"}
+
+    async def assert_error(self, status, code, awaitable):
+        with self.assertRaises(ServiceError) as error:
+            await awaitable
+        self.assertEqual((status, code), (error.exception.status_code, error.exception.code))
+        return error.exception
+
+    async def test_notices_share_one_active_query(self):
+        other_credential = self.payload.model_copy(update={"encrypted_password": "other-credential"})
+        other_username = self.payload.model_copy(update={"username": f" {self.payload.username} "})
+        other_term = self.payload.model_copy(update={"year_term": "2026-2027-2"})
+        with patch.object(jwxt, "run_pipeline_isolated", side_effect=self.pipeline) as run:
+            leader = asyncio.create_task(self.query())
+            try:
+                await asyncio.wait_for(self.entered.wait(), timeout=3)
+                join = asyncio.create_task(self.query())
+                await asyncio.wait_for(self.joined.wait(), timeout=3)
+                await self.assert_error(409, "query_in_progress", self.query(payload=other_credential))
+                await self.assert_error(409, "query_in_progress", self.query(payload=other_username))
+                await self.assert_error(429, "rate_limited", self.query(payload=other_term))
+                await self.assert_error(503, "service_busy", self.query(payload=other_term,
+                                                                      peer="192.0.2.89"))
+            finally:
+                self.release.set()
+            first_result, joined_result = await asyncio.gather(leader, join)
+            self.assertEqual(first_result, joined_result)
+            self.assertEqual(1, run.call_count)
+            self.assertEqual({}, jwxt._inflight)
+            self.assertEqual(first_result, await self.query(peer="192.0.2.90"))
+            self.assertEqual(2, run.call_count)
+
+    async def test_join_timeout_and_cancellation_do_not_end_independent_query(self):
+        self.failure = ServiceError(504, "pipeline_timeout", "合成上游超时")
+        with patch.object(jwxt, "run_pipeline_isolated", side_effect=self.pipeline) as run:
+            leader = asyncio.create_task(self.query())
+            try:
+                await asyncio.wait_for(self.entered.wait(), timeout=3)
+                flight = next(iter(jwxt._inflight.values()))
+                cancelled_join = asyncio.create_task(self.query())
+                await asyncio.wait_for(self.joined.wait(), timeout=3)
+                cancelled_join.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await cancelled_join
+                self.joined.clear()
+                remaining_join = asyncio.create_task(self.query())
+                await asyncio.wait_for(self.joined.wait(), timeout=3)
+                flight.deadline = time.monotonic() - 16
+                await self.assert_error(504, "pipeline_timeout", self.query())
+                self.assertFalse(leader.done())
+                self.assertFalse(flight.future.done())
+            finally:
+                self.release.set()
+            for call in (leader, remaining_join):
+                error = await self.assert_error(504, "pipeline_timeout", call)
+                self.assertEqual(self.failure.message, error.message)
+            self.assertEqual(1, run.call_count)
+            self.assertEqual({}, jwxt._inflight)
+            self.failure = None
+            self.assertTrue((await self.query(peer="192.0.2.89"))["success"])

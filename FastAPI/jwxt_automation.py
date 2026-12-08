@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import multiprocessing
 import os
@@ -12,13 +13,14 @@ import hashlib
 import ipaddress
 import json
 import uuid
-from concurrent.futures import Future, TimeoutError as FutureTimeout
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from fastapi import APIRouter, Request
+from starlette.concurrency import run_in_threadpool
 
 try:
     # pydantic v2
@@ -652,109 +654,122 @@ _pipeline_slots = threading.BoundedSemaphore(
 )
 
 _account_limiter = SlidingWindowRateLimiter(limit=6, window_seconds=60)
-_active_queries: set[tuple[str, str, str]] = set()
-_active_queries_lock = threading.Lock()
-
-
 @dataclass
-class ExamQueryFlight:
+class QueryFlight:
     query_id: str
+    credentials: str
     started_at: float
     deadline: float
-    future: Future
+    future: Future[Dict[str, Any] | ServiceError | None]
+    worker: Optional[asyncio.Task] = None
 
 
-_exam_inflight: Dict[Tuple[str, str, str], ExamQueryFlight] = {}
-_exam_inflight_lock = threading.Lock()
+_inflight: Dict[Tuple[str, str, str], QueryFlight] = {}
+_inflight_lock = threading.Lock()
 
 router = APIRouter()
 
 
 @router.post("/api/jwxt/term-schedule-notices")
-def fetch_term_schedule_notices(
+async def fetch_term_schedule_notices(
     payload: PipelineRequest,
     request: Request,
 ) -> Dict[str, Any]:
-    return _execute_query(payload, request, "notices", payload.year_term,
-                          year_term=payload.year_term, env_name="prod", headless=True)
+    return await _execute_query(payload, request, "notices", payload.year_term,
+                                year_term=payload.year_term, env_name="prod", headless=True)
 
 
 @router.post("/api/jwxt/exams")
-def fetch_exams(payload: CredentialsRequest, request: Request) -> Dict[str, Any]:
+async def fetch_exams(payload: CredentialsRequest, request: Request) -> Dict[str, Any]:
+    return await _execute_query(payload, request, "exams")
+
+
+async def _execute_query(payload: CredentialsRequest, request: Request, operation: str,
+                         scope: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
     account = hashlib.sha256(payload.username.strip().encode("utf-8")).hexdigest()
-    credentials = hashlib.sha256(payload.encrypted_password.encode("utf-8")).hexdigest()
-    key = ("exams", account, credentials)
-    with _exam_inflight_lock:
-        flight = _exam_inflight.get(key)
+    login = payload.encrypted_password
+    if scope is not None:
+        # Notice login uses the original username, including any surrounding whitespace.
+        login = json.dumps((payload.username, login))
+    credentials = hashlib.sha256(login.encode("utf-8")).hexdigest()
+    key = (operation, account, scope if scope is not None else credentials)
+    with _inflight_lock:
+        flight = _inflight.get(key)
         leader = flight is None
         if flight is None:
             if not _rate_limiter.allow(_client_identity(request)) or not _account_limiter.allow(account):
                 raise ServiceError(429, "rate_limited", "请求过于频繁，请稍后再试")
-            if not _pipeline_slots.acquire(blocking=False):
-                raise ServiceError(503, "service_busy", "服务繁忙，请稍后再试")
             started_at = time.monotonic()
-            flight = ExamQueryFlight(
-                uuid.uuid4().hex, started_at,
+            flight = QueryFlight(
+                uuid.uuid4().hex, credentials, started_at,
                 started_at + _env_int("JWXT_PIPELINE_TIMEOUT_SEC", 90, 10, 300),
                 Future(),
             )
-            _exam_inflight[key] = flight
-    if not leader:
-        log_exam_query(flight.query_id, "join", flight.started_at)
-        try:
-            result = flight.future.result(timeout=max(0, flight.deadline + 15 - time.monotonic()))
-            return {"success": True, "data": result}
-        except FutureTimeout as exc:
-            log_exam_query(flight.query_id, "error", flight.started_at,
-                           status=504, error_code="join_wait_timeout")
-            raise ServiceError(504, "pipeline_timeout", "考试查询超时，请稍后重试") from exc
-    log_exam_query(flight.query_id, "start", flight.started_at)
-    try:
-        result = request.app.state.exam_workers.run(
-            deadline=flight.deadline,
-            username=payload.username, encrypted_password=payload.encrypted_password,
-            query_id=flight.query_id,
-            query_started_at=flight.started_at,
-        )
-        flight.future.set_result(result)
-        log_exam_query(flight.query_id, "done", flight.started_at, status=200)
-        return {"success": True, "data": result}
-    except Exception as exc:
-        error = exc if isinstance(exc, ServiceError) else ServiceError(
-            500, "pipeline_failed", "考试查询处理失败")
-        flight.future.set_exception(error)
-        log_exam_query(flight.query_id, "error", flight.started_at,
-                       status=error.status_code, error_code=error.code)
-        raise error from None
-    finally:
-        if not flight.future.done():
-            flight.future.set_exception(ServiceError(500, "pipeline_failed", "考试查询处理失败"))
-        with _exam_inflight_lock:
-            _exam_inflight.pop(key, None)
-        _pipeline_slots.release()
-
-
-def _execute_query(payload: CredentialsRequest, request: Request, operation: str,
-                   scope: str, **kwargs: Any) -> Dict[str, Any]:
-    account = hashlib.sha256(payload.username.strip().encode("utf-8")).hexdigest()
-    if not _rate_limiter.allow(_client_identity(request)) or not _account_limiter.allow(account):
-        raise ServiceError(429, "rate_limited", "请求过于频繁，请稍后再试")
-    key = (account, operation, scope)
-    with _active_queries_lock:
-        if key in _active_queries:
+            if not _pipeline_slots.acquire(blocking=False):
+                raise ServiceError(503, "service_busy", "服务繁忙，请稍后再试")
+            _inflight[key] = flight
+        elif flight.credentials != credentials:
             raise ServiceError(409, "query_in_progress", "该账号正在执行相同查询，请稍后再试")
-        if not _pipeline_slots.acquire(blocking=False):
-            raise ServiceError(503, "service_busy", "服务繁忙，请稍后再试")
-        _active_queries.add(key)
+    if not leader and operation == "exams":
+        log_exam_query(flight.query_id, "join", flight.started_at)
+    if leader:
+        flight.worker = asyncio.create_task(run_in_threadpool(_run_query, payload, request, key, flight, **kwargs))
+        flight.worker.add_done_callback(_observe_worker_result)
+        result = await asyncio.shield(flight.worker)
+    else:
+        try:
+            result = await asyncio.wait_for(
+                asyncio.shield(asyncio.wrap_future(flight.future)),
+                timeout=max(0, flight.deadline + 15 - time.monotonic()),
+            )
+        except asyncio.TimeoutError:
+            message = "考试查询超时，请稍后重试" if operation == "exams" else "教务查询超时，请稍后重试"
+            raise ServiceError(504, "pipeline_timeout", message) from None
+        if isinstance(result, ServiceError):
+            raise ServiceError(result.status_code, result.code, result.message)
+        if result is None:
+            # Preserve FastAPI's default 500 response for unexpected notice worker errors.
+            raise RuntimeError("教务查询处理失败")
+    return {"success": True, "data": result}
+
+
+def _observe_worker_result(worker: asyncio.Task) -> None:
+    # The leader may have stopped awaiting this task while the worker was still running.
+    if not worker.cancelled():
+        worker.exception()
+
+
+def _run_query(payload: CredentialsRequest, request: Request, key: Tuple[str, str, str],
+               flight: QueryFlight, **kwargs: Any) -> Dict[str, Any]:
+    operation = key[0]
+    query_id, started_at = flight.query_id, flight.started_at
+    result = None
+    error = None
     try:
-        result = run_pipeline_isolated(
-            username=payload.username,
-            encrypted_password=payload.encrypted_password,
-            operation=operation,
-            **kwargs,
-        )
-        return {"success": True, "data": result}
+        arguments = dict(username=payload.username, encrypted_password=payload.encrypted_password)
+        if operation == "exams":
+            log_exam_query(query_id, "start", started_at)
+            result = request.app.state.exam_workers.run(deadline=flight.deadline, query_id=query_id,
+                                                       query_started_at=started_at, **arguments)
+        else:
+            result = run_pipeline_isolated(operation=operation, **arguments, **kwargs)
+    except ServiceError as exc:
+        error = ServiceError(exc.status_code, exc.code, exc.message)
+        if operation == "exams":
+            log_exam_query(query_id, "error", started_at, status=exc.status_code, error_code=exc.code)
+        raise
+    except Exception:
+        if operation == "exams":
+            log_exam_query(query_id, "error", started_at, status=500, error_code="pipeline_failed")
+            error = ServiceError(500, "pipeline_failed", "考试查询处理失败")
+            raise error from None
+        raise
+    else:
+        if operation == "exams":
+            log_exam_query(query_id, "done", started_at, status=200)
+        return result
     finally:
-        with _active_queries_lock:
-            _active_queries.discard(key)
-        _pipeline_slots.release()
+        with _inflight_lock:
+            del _inflight[key]
+            _pipeline_slots.release()
+            flight.future.set_result(result if result is not None else error)
