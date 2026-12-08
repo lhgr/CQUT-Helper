@@ -45,12 +45,13 @@ private final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate,
   private var pendingResult: FlutterResult?
   private var temporaryDirectory: URL?
   private var isImporting = false
+  private var fontMaxBytes: Int?
   private var isCompletingSelection = false
   private var activePicker: UIDocumentPickerViewController?
   private var operationID = UUID()
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-    guard ["createTextDocument", "openTextDocument", "exportFile"].contains(call.method) else {
+    guard ["createTextDocument", "openTextDocument", "exportFile", "pickCustomFont"].contains(call.method) else {
       result(FlutterMethodNotImplemented)
       return
     }
@@ -69,11 +70,20 @@ private final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate,
 
     pendingResult = result
     operationID = UUID()
-    isImporting = call.method == "openTextDocument"
+    isImporting = call.method == "openTextDocument" || call.method == "pickCustomFont"
     isCompletingSelection = false
     do {
       let picker: UIDocumentPickerViewController
-      if isImporting {
+      if call.method == "pickCustomFont" {
+        guard let maxBytes = arguments["maxBytes"] as? Int, maxBytes > 0 else {
+          finish(FlutterError(code: "invalid_arguments", message: "缺少字体文件大小上限", details: nil))
+          return
+        }
+        fontMaxBytes = maxBytes
+        let fontTypes = ["ttf", "otf"].compactMap { UTType(filenameExtension: $0) }
+        picker = UIDocumentPickerViewController(
+          forOpeningContentTypes: fontTypes.isEmpty ? [.font] : fontTypes, asCopy: false)
+      } else if isImporting {
         let mimeType = arguments["mimeType"] as? String ?? "application/json"
         let contentType = UTType(mimeType: mimeType) ?? .text
         picker = UIDocumentPickerViewController(forOpeningContentTypes: [contentType], asCopy: false)
@@ -126,6 +136,7 @@ private final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate,
       finish(url.absoluteString, operation: operation)
       return
     }
+    let maxBytes = fontMaxBytes
     DispatchQueue.global(qos: .userInitiated).async {
       let accessing = url.startAccessingSecurityScopedResource()
       defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -133,7 +144,11 @@ private final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate,
       var readResult: Any?
       NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordinationError) { readableURL in
         do {
-          readResult = try String(contentsOf: readableURL, encoding: .utf8)
+          if let maxBytes = maxBytes {
+            readResult = try Self.readFont(readableURL, fileName: url.lastPathComponent, maxBytes: maxBytes)
+          } else {
+            readResult = try String(contentsOf: readableURL, encoding: .utf8)
+          }
         } catch {
           readResult = FlutterError(code: "document_read_error", message: error.localizedDescription, details: nil)
         }
@@ -146,6 +161,25 @@ private final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate,
         self.finish(value, operation: operation)
       }
     }
+  }
+
+  private static func readFont(_ url: URL, fileName: String, maxBytes: Int) throws -> Any {
+    let fileExtension = (fileName as NSString).pathExtension.lowercased()
+    guard fileExtension == "ttf" || fileExtension == "otf" else {
+      return FlutterError(code: "font_type_unsupported", message: "请选择 TTF 或 OTF 字体文件", details: nil)
+    }
+
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    var bytes = Data()
+    while let chunk = try file.read(upToCount: min(65536, maxBytes - bytes.count + 1)), !chunk.isEmpty {
+      guard chunk.count <= maxBytes - bytes.count else {
+        return FlutterError(
+          code: "font_too_large", message: "字体文件不能超过 \(maxBytes / (1024 * 1024)) MB", details: nil)
+      }
+      bytes.append(chunk)
+    }
+    return ["fileName": fileName, "bytes": FlutterStandardTypedData(bytes: bytes)]
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
@@ -164,6 +198,7 @@ private final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate,
     let result = pendingResult
     pendingResult = nil
     activePicker = nil
+    fontMaxBytes = nil
     if let directory = temporaryDirectory {
       try? FileManager.default.removeItem(at: directory)
     }

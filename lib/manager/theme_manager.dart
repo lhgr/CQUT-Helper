@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'custom_font_store.dart';
 import 'schedule_settings_manager.dart';
 import '../utils/app_logger.dart';
 import '../utils/widget_updater.dart';
@@ -33,6 +36,9 @@ class ThemeManager extends ChangeNotifier {
   bool _hasScheduleBackground = false;
   bool _wingColorUnlocked = false;
   bool _predictiveBackDisabled = false;
+  final _customFontStore = CustomFontStore();
+  CustomFont? _customFont;
+  Future<void>? _fontOperation;
 
   ThemeMode get themeMode => _themeMode;
   bool get isSystemColor => _colorSource == ThemeColorSource.system;
@@ -41,6 +47,8 @@ class ThemeManager extends ChangeNotifier {
   Color? get scheduleBackgroundColor => _scheduleBackgroundColor;
   bool get wingColorUnlocked => _wingColorUnlocked;
   bool get predictiveBackDisabled => _predictiveBackDisabled;
+  String? get customFontFamily => _customFont?.family;
+  String? get customFontName => _customFont?.name;
   bool get canUseScheduleBackgroundColor =>
       _hasScheduleBackground && _scheduleBackgroundColor != null;
   Color get activeSeedColor =>
@@ -119,7 +127,48 @@ class ThemeManager extends ChangeNotifier {
       await _persistColorSelection(prefs);
     }
     _isSystemColor = isSystemColor;
+    await _runFontOperation(() async {
+      _customFont = await _customFontStore.restore(prefs);
+    });
     notifyListeners();
+  }
+
+  Future<void> setCustomFont({
+    required String fileName,
+    required Uint8List bytes,
+  }) => _runFontOperation(() async {
+    final prefs = await SharedPreferences.getInstance();
+    _customFont = await _customFontStore.install(
+      prefs,
+      fileName: fileName,
+      bytes: bytes,
+    );
+    notifyListeners();
+  });
+
+  Future<void> resetCustomFont() => _runFontOperation(() async {
+    final prefs = await SharedPreferences.getInstance();
+    await _customFontStore.reset(prefs);
+    _customFont = null;
+    notifyListeners();
+  });
+
+  Future<void> _runFontOperation(Future<void> Function() action) {
+    final pending = _fontOperation;
+    final operation = pending == null
+        ? Future<void>.sync(action)
+        : pending.then((_) => action());
+    late final Future<void> tail;
+    void clearTail() {
+      if (identical(_fontOperation, tail)) _fontOperation = null;
+    }
+
+    tail = operation.then(
+      (_) => clearTail(),
+      onError: (Object _) => clearTail(),
+    );
+    _fontOperation = tail;
+    return operation;
   }
 
   Future<WidgetUpdateResult> syncWidgetTheme() =>

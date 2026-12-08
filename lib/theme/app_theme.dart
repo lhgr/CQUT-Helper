@@ -1,5 +1,6 @@
 import 'package:cqut_helper/theme/schedule_course_card_theme.dart';
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 /// Centralized visual language for the app.
@@ -14,6 +15,7 @@ abstract final class AppTheme {
     ColorScheme colorScheme, {
     bool strengthenSurfaceContrast = false,
     bool predictiveBackEnabled = true,
+    String? fontFamily,
   }) {
     return _build(
       strengthenSurfaceContrast
@@ -22,6 +24,7 @@ abstract final class AppTheme {
       courseCardTheme: ScheduleCourseCardTheme.light(),
       strengthenedSurfaceContrast: strengthenSurfaceContrast,
       predictiveBackEnabled: predictiveBackEnabled,
+      fontFamily: fontFamily,
     );
   }
 
@@ -29,6 +32,7 @@ abstract final class AppTheme {
     ColorScheme colorScheme, {
     bool strengthenSurfaceContrast = false,
     bool predictiveBackEnabled = true,
+    String? fontFamily,
   }) {
     return _build(
       strengthenSurfaceContrast
@@ -37,6 +41,7 @@ abstract final class AppTheme {
       courseCardTheme: ScheduleCourseCardTheme.dark(),
       strengthenedSurfaceContrast: strengthenSurfaceContrast,
       predictiveBackEnabled: predictiveBackEnabled,
+      fontFamily: fontFamily,
     );
   }
 
@@ -45,14 +50,26 @@ abstract final class AppTheme {
     required ScheduleCourseCardTheme courseCardTheme,
     required bool strengthenedSurfaceContrast,
     required bool predictiveBackEnabled,
+    required String? fontFamily,
   }) {
     final isDark = colorScheme.brightness == Brightness.dark;
+    final typography = Typography.material2021(
+      platform: defaultTargetPlatform,
+      colorScheme: colorScheme,
+    );
+    final defaultBodyFont =
+        (isDark ? typography.white : typography.black).bodyMedium?.fontFamily;
     final base = ThemeData(
       useMaterial3: true,
       materialTapTargetSize: MaterialTapTargetSize.padded,
       visualDensity: VisualDensity.standard,
       brightness: colorScheme.brightness,
       colorScheme: colorScheme,
+      typography: typography,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFamily == null || defaultBodyFont == null
+          ? null
+          : [defaultBodyFont],
     );
     final subtleBorder = colorScheme.outlineVariant.withAlpha(
       strengthenedSurfaceContrast ? (isDark ? 150 : 180) : (isDark ? 112 : 150),
