@@ -32,6 +32,7 @@ EXAM_PATH = "/jwglxt/kwgl/kscx_cxXsksxxIndex.html"
 EXAM_PAGE = f"https://{EXAM_HOST}{EXAM_PATH}?gnmkdm=N358105&layout=default"
 CHINA_TIME = timezone(timedelta(hours=8))
 FIELDS = ("kcmc", "kssj", "cdxqmc", "cdmc")
+EXAM_AUTO_REQUEST_GRACE_SECONDS = 1
 logger = logging.getLogger("jwxt_automation")
 
 
@@ -132,18 +133,63 @@ def _check_response(response, login_page: str) -> None:
 
 
 def run_exam_pipeline(browser, username: str, encrypted_password: str, query_id: str | None = None,
-                      query_started_at: float | None = None) -> dict:
+                      query_started_at: float | None = None, deadline: float | None = None) -> dict:
     from playwright.sync_api import TimeoutError as BrowserTimeout
 
     started_at = time.monotonic() if query_started_at is None else query_started_at
+    deadline = started_at + 90 if deadline is None else deadline
     config = build_env_config("prod")
     timeout_ms = config.timeout_sec * 1000
+
+    def remaining_ms(until: float, maximum: int | None = None) -> int:
+        milliseconds = int((until - time.monotonic()) * 1000)
+        if milliseconds <= 0:
+            raise BrowserTimeout()
+        return milliseconds if maximum is None else min(milliseconds, maximum)
 
     def log_phase(phase: str, status: int | None = None) -> None:
         log_exam_query(query_id, "phase", started_at, phase=phase, status=status)
 
-    def is_exam_response(response) -> bool:
-        return response.request.method == "POST" and _is_exam_url(response.url)
+    exam_request = exam_response = None
+    request_failed = False
+    network_phase = "first_exam_network"
+
+    def is_exam_request(request) -> bool:
+        return request.method == "POST" and _is_exam_url(request.url)
+
+    def on_request(request) -> None:
+        nonlocal exam_request
+        if exam_request is None and is_exam_request(request):
+            exam_request = request
+            log_phase(f"{network_phase}_request")
+
+    def on_response(response) -> None:
+        nonlocal exam_response
+        if exam_response is None and response.request == exam_request:
+            exam_response = response
+            log_phase(f"{network_phase}_response", response.status)
+
+    def on_request_failed(request) -> None:
+        nonlocal request_failed
+        if request == exam_request and not request_failed:
+            request_failed = True
+            log_phase(f"{network_phase}_request_failed")
+
+    def wait_for_request(until: float, maximum: int | None = None) -> None:
+        request = page.wait_for_event("request", predicate=is_exam_request, timeout=remaining_ms(until, maximum))
+        on_request(request)
+
+    def wait_for_response():
+        if exam_response is None and not request_failed:
+            remaining_ms(deadline)
+            # Request.response() returns None on network failure. The pool enforces
+            # the absolute deadline if Playwright stalls while the request is in flight.
+            response = exam_request.response()
+            if response is None:
+                on_request_failed(exam_request)
+            else:
+                on_response(response)
+        return exam_response
 
     def response_body(response) -> object:
         log_phase("exam_response", response.status)
@@ -163,30 +209,61 @@ def run_exam_pipeline(browser, username: str, encrypted_password: str, query_id:
         page.goto(config.cas_login_page, wait_until="domcontentloaded", timeout=timeout_ms)
 
         log_phase("wait_exam_response")
-        loaded = False
-        try:
-            with page.expect_response(is_exam_response, timeout=min(4000, timeout_ms)) as pending:
-                navigation = page.goto(EXAM_PAGE, wait_until="domcontentloaded", timeout=timeout_ms)
-                if navigation is not None:
-                    _check_response(navigation, config.cas_login_page)
-                if not _is_exam_url(page.url):
-                    raise _invalid_response()
-                loaded = True
-        except BrowserTimeout:
-            if not loaded:
-                raise
+        page.on("request", on_request)
+        page.on("response", on_response)
+        page.on("requestfailed", on_request_failed)
+        navigation = page.goto(EXAM_PAGE, wait_until="domcontentloaded", timeout=remaining_ms(deadline, timeout_ms))
+        dom_at = time.monotonic()
+        if navigation is not None:
+            _check_response(navigation, config.cas_login_page)
+        if not _is_exam_url(page.url):
+            raise _invalid_response()
+
+        if exam_request is None:
+            with suppress(BrowserTimeout):
+                wait_for_request(min(deadline, dom_at + EXAM_AUTO_REQUEST_GRACE_SECONDS))
+
+        button = None
+        clicked = False
+        while True:
+            if exam_request is not None:
+                response = wait_for_response()
+                if response is not None:
+                    break
+                if clicked:
+                    raise _unavailable()
+                exam_request = None
+                request_failed = False
+                network_phase = "exam_fallback_network"
+            if clicked:
+                wait_for_request(deadline, timeout_ms)
+                continue
             if _is_login_url(page.url, config.cas_login_page):
                 raise _unavailable("教务系统会话已失效，请重新查询")
-            with page.expect_response(is_exam_response, timeout=timeout_ms) as pending:
-                page.locator("#search_go").click(timeout=timeout_ms)
+            if button is None:
+                candidate = page.locator("#search_go")
+                try:
+                    candidate.click(trial=True, timeout=remaining_ms(deadline, timeout_ms))
+                    button = candidate
+                except BrowserTimeout:
+                    if exam_request is None:
+                        raise
+                # The page may have started its own query while the button became actionable.
+                if exam_request is not None:
+                    continue
+            click_timeout = remaining_ms(deadline, timeout_ms)
+            log_phase("exam_search_click_fallback")
+            clicked = True
+            button.click(timeout=click_timeout)
 
         def fetch_page(_page_number: int) -> object:
             log_phase("wait_exam_response")
-            with page.expect_response(is_exam_response, timeout=timeout_ms) as next_response:
-                page.locator('#pager [id="next_pager"]').click(timeout=timeout_ms)
+            with page.expect_response(lambda response: is_exam_request(response.request),
+                                      timeout=remaining_ms(deadline, timeout_ms)) as next_response:
+                page.locator('#pager [id="next_pager"]').click(timeout=remaining_ms(deadline, timeout_ms))
             return response_body(next_response.value)
 
-        exams = _collect_exam_pages(response_body(pending.value), fetch_page)
+        exams = _collect_exam_pages(response_body(response), fetch_page)
         return {"generated_at": datetime.now(CHINA_TIME).isoformat(),
                 "exams_complete": True, "exams": exams}
     except BrowserTimeout as exc:
@@ -353,7 +430,7 @@ class ExamWorkerPool:
         reusable = False
         try:
             try:
-                outcome, reusable = worker.query(deadline, kwargs)
+                outcome, reusable = worker.query(deadline, {**kwargs, "deadline": deadline})
             except FutureTimeout:
                 raise ServiceError(504, "pipeline_timeout", "教务查询超时，请稍后重试") from None
             except (EOFError, OSError):
