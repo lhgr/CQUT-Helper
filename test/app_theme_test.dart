@@ -4,7 +4,7 @@ import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/theme/app_theme_catalog.dart';
 import 'package:cqut_helper/theme/schedule_course_card_theme.dart';
 import 'package:flutter/foundation.dart'
-    show debugDefaultTargetPlatformOverride;
+    show debugDefaultTargetPlatformOverride, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -68,7 +68,9 @@ void main() {
           : AppTheme.dark;
       final standard = build(scheme);
       final custom = build(scheme, fontFamily: 'Custom');
-      final expectedFallback = standard.textTheme.bodyMedium!.fontFamily;
+      final expectedFallback = defaultTargetPlatform == TargetPlatform.android
+          ? 'sans-serif'
+          : standard.textTheme.bodyMedium!.fontFamily;
 
       expect(custom.textTheme.bodyMedium!.fontFamily, 'Custom');
       expect(
@@ -84,6 +86,29 @@ void main() {
         custom.navigationBarTheme.labelTextStyle!.resolve({})!.fontFamily,
         'Custom',
       );
+    });
+
+    test('Android ${brightness.name} 主题默认使用系统通用字体', () {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        final scheme = ColorScheme.fromSeed(
+          seedColor: Colors.teal,
+          brightness: brightness,
+        );
+        final build = brightness == Brightness.light
+            ? AppTheme.light
+            : AppTheme.dark;
+
+        final standard = build(scheme);
+        final custom = build(scheme, fontFamily: 'Custom');
+
+        expect(standard.textTheme.bodyMedium!.fontFamily, 'sans-serif');
+        expect(custom.textTheme.bodyMedium!.fontFamily, 'Custom');
+        expect(custom.textTheme.bodyMedium!.fontFamilyFallback, ['sans-serif']);
+      } finally {
+        debugDefaultTargetPlatformOverride = previousPlatform;
+      }
     });
 
     test('iOS ${brightness.name} 主题保留平台字体与自定义回退', () {
