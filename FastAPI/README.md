@@ -177,6 +177,7 @@ docker run -d --name cqut-notice --restart unless-stopped \
 
 - 客户端每次 HTTP POST 尝试可在 URL 查询参数传入 `request_id`，用于关联 Cloudflare Tunnel 取消日志的 `dest`。服务端接受 32 位小写十六进制 ID，缺失或无效时生成一个。准入时记录 `request_start`（首个请求）或 `join`（等待方），并记录对应的 `query_id`。每个通过参数校验的请求在处理结束时记录 `request_end`，角色为 `leader`、`join` 或 `rejected`，耗时从该 HTTP handler 开始累计。409、429、503 准入拒绝没有独立查询 ID。等待方自身超时记录 `join_wait_timeout`。handler 任务被取消时记录 `request_cancelled`，没有 HTTP 状态码。422 在进入 handler 前返回。`request_end` 表示 handler 已达到终态，客户端接收情况仍取决于传输链路。
 - 考试含 `browser_launch` 时为冷启动。健康浏览器被复用时直接记录 `browser_login` 阶段。
+- `first_exam_network_request` 和 `first_exam_network_response` 对应同一个匹配的查询 POST。DOM 就绪时尚无请求才短等约 1 秒。服务等待已发出请求的响应，确认自动请求在收到 HTTP 响应前发生网络失败时也允许点击查询一次。`exam_search_click_fallback` 表示实际尝试点击，`first_exam_network_request_failed` 表示首个请求网络失败，此后的请求用 `exam_fallback_network_` 前缀记录。上游返回 HTTP 错误时按原有规则处理。
 - 调课从 `worker_enter` 开始记录子进程阶段。HTTP 登录用 `http_login_start` 与 `http_login_done`，探测成功记录 `http_probe_hit`，进入浏览器回退记录 `browser_fallback`，采集完成记录 `browser_capture_done`。待阅、已阅数据分别在 `pending_done`、`read_done` 记录完成。
 
 ## 常见问题

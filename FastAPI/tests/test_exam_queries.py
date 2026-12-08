@@ -1,5 +1,6 @@
 import unittest
 import time
+from collections import defaultdict
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
@@ -69,16 +70,42 @@ class ExamDesktopPipelineTests(unittest.TestCase):
         self.configure_page(self.page)
 
     def configure_page(self, page):
+        listeners = defaultdict(list)
+        page.on.side_effect = lambda event, listener: listeners[event].append(listener)
+        page.exam_navigation_action = lambda: None
+
+        def emit(event, value):
+            for listener in listeners[event]:
+                listener(value)
+
+        page.emit = emit
+        page.wait_for_event.side_effect = BrowserTimeout("no automatic query")
+
         def navigate(url, **kwargs):
             page.url = url
+            if url == EXAM_PAGE:
+                page.exam_navigation_action()
             return Mock(url=url, status=200, headers={})
 
         page.evaluate.return_value = {"code": 200}
         page.goto.side_effect = navigate
         return navigate
 
-    def set_exam_responses(self, page, *bodies):
-        remaining = iter(bodies)
+    def exam_response(self, body, *, status=200, url=EXAM_PAGE):
+        request = Mock(method="POST", url=url, resource_type="xhr")
+        response = Mock(request=request, url=url, status=status, headers={})
+        response.json.return_value = body
+        request.response.return_value = response
+        return response
+
+    def emit_exam_response(self, page, response):
+        page.emit("request", response.request)
+        page.emit("response", response)
+
+    def set_exam_responses(self, page, first_body, *later_bodies):
+        first = self.exam_response(first_body)
+        page.exam_navigation_action = lambda: self.emit_exam_response(page, first)
+        remaining = iter(later_bodies)
 
         @contextmanager
         def expect_response(predicate, *, timeout):
@@ -87,9 +114,7 @@ class ExamDesktopPipelineTests(unittest.TestCase):
             body = next(remaining, BrowserTimeout("no next exam response"))
             if isinstance(body, Exception):
                 raise body
-            response = Mock(url=EXAM_PAGE, status=200, headers={})
-            response.request.method = "POST"
-            response.json.return_value = body
+            response = self.exam_response(body)
             self.assertTrue(predicate(response))
             pending.value = response
 
@@ -153,19 +178,132 @@ class ExamDesktopPipelineTests(unittest.TestCase):
         self.assertIs(result["exams_complete"], True)
 
     def test_queries_when_page_does_not_load_results_automatically(self):
-        result = self.run_pipeline(BrowserTimeout("no automatic query"), exam_page(exam_row()))
+        response = self.exam_response(exam_page(exam_row()))
+
+        def click(*, trial=False, **kwargs):
+            if not trial:
+                self.emit_exam_response(self.page, response)
+
+        self.page.locator.return_value.click.side_effect = click
+        with patch("FastAPI.exam_queries.log_exam_query") as log:
+            result = run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
         self.assertEqual(["A101"], [row["room"] for row in result["exams"]])
         self.page.locator.assert_called_once_with("#search_go")
+        probe, action = self.page.locator.return_value.click.call_args_list
+        self.assertTrue(probe.kwargs["trial"])
+        self.assertNotIn("trial", action.kwargs)
+        self.assertLessEqual(self.page.wait_for_event.call_args.kwargs["timeout"], 1000)
+        phases = [call.kwargs["phase"] for call in log.call_args_list]
+        fallback_at = phases.index("exam_search_click_fallback")
+        self.assertEqual(
+            ["first_exam_network_request", "first_exam_network_response", "exam_response"],
+            phases[fallback_at + 1:fallback_at + 4],
+        )
+
+    def test_waits_for_delayed_automatic_response_and_ignores_other_response(self):
+        first = self.exam_response(exam_page(exam_row(cdmc="FIRST")))
+        other = self.exam_response(exam_page(exam_row(cdmc="OTHER")))
+
+        def respond():
+            self.page.emit("response", other)
+            self.page.emit("response", first)
+            return first
+
+        self.page.exam_navigation_action = lambda: self.page.emit("request", first.request)
+        first.request.response.side_effect = respond
+        result = run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
+        self.assertEqual("FIRST", result["exams"][0]["room"])
+        first.request.response.assert_called_once_with()
+        self.page.locator.assert_not_called()
+        self.page.wait_for_event.assert_not_called()
+
+    def test_automatic_post_appearing_during_click_trial_prevents_actual_click(self):
+        response = self.exam_response(exam_page())
+
+        def click(*, trial=False, **kwargs):
+            self.assertTrue(trial)
+            self.emit_exam_response(self.page, response)
+
+        self.page.locator.return_value.click.side_effect = click
+        result = run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
+        self.assertTrue(result["exams_complete"])
         self.page.locator.return_value.click.assert_called_once()
 
+    def test_automatic_post_http_errors_never_click(self):
+        for status in (401, 403, 503):
+            with self.subTest(status=status):
+                response = self.exam_response(exam_page(), status=status)
+                self.page.exam_navigation_action = lambda: self.emit_exam_response(self.page, response)
+                with self.assertRaises(ServiceError) as error:
+                    run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
+                self.assertEqual((502, "upstream_unavailable"), (error.exception.status_code, error.exception.code))
+                self.page.locator.assert_not_called()
+
+    def test_confirmed_automatic_transport_failure_allows_one_fallback(self):
+        for fails_before_dom in (True, False):
+            with self.subTest(fails_before_dom=fails_before_dom):
+                automatic = self.exam_response(exam_page())
+                automatic.request.response.return_value = None
+                fallback = self.exam_response(exam_page(exam_row(cdmc="FALLBACK")))
+
+                def dispatch():
+                    self.page.emit("request", automatic.request)
+                    if fails_before_dom:
+                        self.page.emit("requestfailed", automatic.request)
+
+                def click(*, trial=False, **kwargs):
+                    if not trial:
+                        self.emit_exam_response(self.page, fallback)
+
+                self.page.exam_navigation_action = dispatch
+                self.page.locator.return_value.click.reset_mock()
+                self.page.locator.return_value.click.side_effect = click
+                with patch("FastAPI.exam_queries.log_exam_query") as log:
+                    result = run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
+                self.assertEqual("FALLBACK", result["exams"][0]["room"])
+                self.assertEqual(0 if fails_before_dom else 1, automatic.request.response.call_count)
+                self.assertEqual([True, False],
+                                 [call.kwargs.get("trial", False) for call in self.page.locator.return_value.click.call_args_list])
+                phases = [call.kwargs["phase"] for call in log.call_args_list]
+                self.assertNotIn("first_exam_network_response", phases)
+                ordered = ["first_exam_network_request_failed", "exam_search_click_fallback",
+                           "exam_fallback_network_request", "exam_fallback_network_response"]
+                self.assertEqual(ordered, [phase for phase in phases if phase in ordered])
+
+    def test_fallback_transport_failure_does_not_click_again(self):
+        request = self.exam_response(exam_page()).request
+        request.response.return_value = None
+
+        def click(*, trial=False, **kwargs):
+            if not trial:
+                self.page.emit("request", request)
+
+        self.page.locator.return_value.click.side_effect = click
+        with self.assertRaises(ServiceError) as error:
+            run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
+        self.assertEqual((502, "upstream_unavailable"), (error.exception.status_code, error.exception.code))
+        self.assertEqual([True, False],
+                         [call.kwargs.get("trial", False) for call in self.page.locator.return_value.click.call_args_list])
+
+    def test_missing_fallback_post_times_out_after_one_actual_click(self):
+        with self.assertRaises(ServiceError) as error:
+            run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted")
+        self.assertEqual((504, "pipeline_timeout"), (error.exception.status_code, error.exception.code))
+        clicks = self.page.locator.return_value.click.call_args_list
+        self.assertEqual([True, False], [call.kwargs.get("trial", False) for call in clicks])
+
     def test_collects_all_pages_before_marking_complete(self):
-        result = self.run_pipeline(exam_page(exam_row(), total=3, size=1),
-                                   exam_page(exam_row(cdmc="B202"), current=2, total=3, size=1),
-                                   exam_page(exam_row(cdmc="C303"), current=3, total=3, size=1))
+        with patch("FastAPI.exam_queries.log_exam_query") as log:
+            result = self.run_pipeline(exam_page(exam_row(), total=3, size=1),
+                                       exam_page(exam_row(cdmc="B202"), current=2, total=3, size=1),
+                                       exam_page(exam_row(cdmc="C303"), current=3, total=3, size=1))
         self.assertEqual(["A101", "B202", "C303"], [row["room"] for row in result["exams"]])
         self.assertIs(result["exams_complete"], True)
         self.assertEqual(2, self.page.locator.return_value.click.call_count)
         self.page.locator.assert_called_with('#pager [id="next_pager"]')
+        phases = [call.kwargs["phase"] for call in log.call_args_list]
+        self.assertEqual(1, phases.count("first_exam_network_response"))
+        self.assertEqual(3, phases.count("exam_response"))
 
     def test_missing_page_response_fails_instead_of_returning_partial_results(self):
         with self.assertRaises(ServiceError) as error:
