@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import threading
 import time
@@ -95,18 +96,20 @@ class NoticeFlightTests(unittest.IsolatedAsyncioTestCase):
                                          _inflight={})
         self.patch_state.start()
         self.addCleanup(self.patch_state.stop)
-        wrap_future = asyncio.wrap_future
+        log_query = jwxt._log_query
 
-        def signal_join(*args, **kwargs):
-            self.joined.set()
-            return wrap_future(*args, **kwargs)
+        def signal_join(operation, query_id, event, started_at, **kwargs):
+            log_query(operation, query_id, event, started_at, **kwargs)
+            if event == "join":
+                self.joined.set()
 
-        wrap = patch.object(asyncio, "wrap_future", side_effect=signal_join)
-        wrap.start()
-        self.addCleanup(wrap.stop)
+        self.mock_log = patch.object(jwxt, "_log_query", side_effect=signal_join)
+        self.mock_log.start()
+        self.addCleanup(self.mock_log.stop)
 
-    async def query(self, *, payload=None, peer="192.0.2.88"):
-        request = Request({"type": "http", "client": (peer, 123), "headers": []})
+    async def query(self, request_id, *, payload=None, peer="192.0.2.88"):
+        request = Request({"type": "http", "client": (peer, 123), "headers": [],
+                           "query_string": f"request_id={request_id}".encode()})
         return await jwxt.fetch_term_schedule_notices(payload or self.payload, request)
 
     def pipeline(self, **kwargs):
@@ -124,20 +127,24 @@ class NoticeFlightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, code), (error.exception.status_code, error.exception.code))
         return error.exception
 
-    async def test_notices_share_one_active_query(self):
+    async def test_notices_share_one_active_query_and_log_every_attempt(self):
+        request_ids = [str(number) * 32 for number in range(1, 7)]
         other_credential = self.payload.model_copy(update={"encrypted_password": "other-credential"})
         other_username = self.payload.model_copy(update={"username": f" {self.payload.username} "})
         other_term = self.payload.model_copy(update={"year_term": "2026-2027-2"})
-        with patch.object(jwxt, "run_pipeline_isolated", side_effect=self.pipeline) as run:
-            leader = asyncio.create_task(self.query())
+        with (
+            patch.object(jwxt, "run_pipeline_isolated", side_effect=self.pipeline) as run,
+            self.assertLogs("jwxt.query") as logs,
+        ):
+            leader = asyncio.create_task(self.query(request_ids[0]))
             try:
                 await asyncio.wait_for(self.entered.wait(), timeout=3)
-                join = asyncio.create_task(self.query())
+                join = asyncio.create_task(self.query(request_ids[1]))
                 await asyncio.wait_for(self.joined.wait(), timeout=3)
-                await self.assert_error(409, "query_in_progress", self.query(payload=other_credential))
-                await self.assert_error(409, "query_in_progress", self.query(payload=other_username))
-                await self.assert_error(429, "rate_limited", self.query(payload=other_term))
-                await self.assert_error(503, "service_busy", self.query(payload=other_term,
+                await self.assert_error(409, "query_in_progress", self.query(request_ids[2], payload=other_credential))
+                await self.assert_error(409, "query_in_progress", self.query(request_ids[3], payload=other_username))
+                await self.assert_error(429, "rate_limited", self.query(request_ids[4], payload=other_term))
+                await self.assert_error(503, "service_busy", self.query(request_ids[5], payload=other_term,
                                                                       peer="192.0.2.89"))
             finally:
                 self.release.set()
@@ -145,26 +152,46 @@ class NoticeFlightTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first_result, joined_result)
             self.assertEqual(1, run.call_count)
             self.assertEqual({}, jwxt._inflight)
-            self.assertEqual(first_result, await self.query(peer="192.0.2.90"))
+            self.assertEqual(first_result, await self.query("invalid-private-id", peer="192.0.2.90"))
             self.assertEqual(2, run.call_count)
+
+        events = [json.loads(record.getMessage()) for record in logs.records]
+        independent = [event for event in events if "request_id" not in event]
+        self.assertEqual(["start", "done", "start", "done"], [event["event"] for event in independent])
+        first_query_id, second_query_id = independent[0]["query_id"], independent[2]["query_id"]
+        self.assertNotEqual(first_query_id, second_query_id)
+        ends = {event["request_id"]: event for event in events if event["event"] == "request_end"}
+        self.assertEqual([200, 200, 409, 409, 429, 503], [ends[request_id]["status"] for request_id in request_ids])
+        self.assertEqual(["leader", "join"], [ends[request_id]["role"] for request_id in request_ids[:2]])
+        self.assertEqual([first_query_id, first_query_id], [ends[request_id]["query_id"] for request_id in request_ids[:2]])
+        for request_id in request_ids[2:]:
+            self.assertEqual("rejected", ends[request_id]["role"])
+            self.assertNotIn("query_id", ends[request_id])
+        generated = ends.keys() - set(request_ids)
+        self.assertEqual(1, len(generated))
+        self.assertRegex(generated.pop(), r"^[0-9a-f]{32}$")
+        self.assertNotIn("private", str(events))
 
     async def test_join_timeout_and_cancellation_do_not_end_independent_query(self):
         self.failure = ServiceError(504, "pipeline_timeout", "合成上游超时")
-        with patch.object(jwxt, "run_pipeline_isolated", side_effect=self.pipeline) as run:
-            leader = asyncio.create_task(self.query())
+        with (
+            patch.object(jwxt, "run_pipeline_isolated", side_effect=self.pipeline) as run,
+            self.assertLogs("jwxt.query") as logs,
+        ):
+            leader = asyncio.create_task(self.query("a" * 32))
             try:
                 await asyncio.wait_for(self.entered.wait(), timeout=3)
                 flight = next(iter(jwxt._inflight.values()))
-                cancelled_join = asyncio.create_task(self.query())
+                cancelled_join = asyncio.create_task(self.query("b" * 32))
                 await asyncio.wait_for(self.joined.wait(), timeout=3)
                 cancelled_join.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await cancelled_join
                 self.joined.clear()
-                remaining_join = asyncio.create_task(self.query())
+                remaining_join = asyncio.create_task(self.query("c" * 32))
                 await asyncio.wait_for(self.joined.wait(), timeout=3)
                 flight.deadline = time.monotonic() - 16
-                await self.assert_error(504, "pipeline_timeout", self.query())
+                await self.assert_error(504, "pipeline_timeout", self.query("d" * 32))
                 self.assertFalse(leader.done())
                 self.assertFalse(flight.future.done())
             finally:
@@ -175,4 +202,13 @@ class NoticeFlightTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, run.call_count)
             self.assertEqual({}, jwxt._inflight)
             self.failure = None
-            self.assertTrue((await self.query(peer="192.0.2.89"))["success"])
+            self.assertTrue((await self.query("e" * 32, peer="192.0.2.89"))["success"])
+
+        events = [json.loads(record.getMessage()) for record in logs.records]
+        self.assertEqual(["start", "error", "start", "done"],
+                         [event["event"] for event in events if "request_id" not in event])
+        ends = {event["request_id"]: event for event in events if event["event"] == "request_end"}
+        self.assertEqual("request_cancelled", ends["b" * 32]["error_code"])
+        self.assertNotIn("status", ends["b" * 32])
+        self.assertEqual("pipeline_timeout", ends["c" * 32]["error_code"])
+        self.assertEqual("join_wait_timeout", ends["d" * 32]["error_code"])

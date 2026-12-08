@@ -1,4 +1,5 @@
 import 'package:cqut_helper/api/exam/exam_api.dart';
+import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -12,6 +13,7 @@ void main() {
     'exams use shared service with credentials and no term argument',
     () async {
       final dio = Dio();
+      final api = ExamApi(dio: dio);
       RequestOptions? request;
       dio.interceptors.add(
         InterceptorsWrapper(
@@ -30,21 +32,32 @@ void main() {
                   },
                 },
               ),
+              true,
             );
           },
         ),
       );
-      final result = await ExamApi(dio: dio).fetch(
+      final result = await api.fetch(
         baseUrl: 'https://query.example',
         username: 'student',
         encryptedPassword: 'encrypted-test',
       );
       expect(request!.path, 'https://query.example/api/jwxt/exams');
+      final requestId = request!.uri.queryParameters['request_id'];
+      expect(requestId, matches(RegExp(r'^[0-9a-f]{32}$')));
+      expect(request!.uri.queryParameters, {'request_id': requestId});
       expect(request!.data, {
         'username': 'student',
         'encrypted_password': 'encrypted-test',
       });
       expect(result.exams, isEmpty);
+      final events = AppLogger.I.recent.where(
+        (event) => event.fields?['request_id'] == requestId,
+      );
+      expect(events.map((event) => event.message), ['请求开始', '请求完成']);
+      expect(events.map((event) => event.fields?['uri']).toSet(), {
+        'https://query.example/api/jwxt/exams',
+      });
     },
   );
 

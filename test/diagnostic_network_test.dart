@@ -50,6 +50,7 @@ class _RetryOnceAdapter implements HttpClientAdapter {
 
 class _ServerFailureAdapter implements HttpClientAdapter {
   int attempts = 0;
+  Uri? requestUri;
 
   @override
   Future<ResponseBody> fetch(
@@ -58,6 +59,7 @@ class _ServerFailureAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     attempts++;
+    requestUri = options.uri;
     return ResponseBody.fromString(
       '<html>private-response-body stuNo=20260001</html>',
       502,
@@ -612,7 +614,12 @@ void main() {
       expect(incidents, hasLength(1));
       expect(incidents.single['attempts'], 1);
       expect(incidents.single['errorCategory'], 'HTTP_SERVER_ERROR');
-      expect((incidents.single['fields'] as Map)['status_code'], 502);
+      final fields = incidents.single['fields'] as Map;
+      expect(fields['status_code'], 502);
+      final requestId = adapter.requestUri!.queryParameters['request_id'];
+      expect(requestId, matches(RegExp(r'^[0-9a-f]{32}$')));
+      expect(fields['request_id'], requestId);
+      expect(Uri.parse(fields['uri'] as String).hasQuery, isFalse);
       expect(attempts, isEmpty);
       expect(decisions, isEmpty);
       expect(incidents.single['stackTrace'], isEmpty);

@@ -223,6 +223,7 @@ class NoticeApi {
       _path,
       options: Options(
         extra: {
+          DioLogInterceptor.forwardRequestId: true,
           'diagnostic_expected_statuses': [403],
           'diagnostic_service': _tag,
           'diagnostic_validate_response': true,

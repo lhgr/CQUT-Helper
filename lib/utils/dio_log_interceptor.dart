@@ -11,6 +11,10 @@ class DioLogInterceptor extends Interceptor {
 
   final AppLogger logger;
   final String tag;
+
+  /// Opts in to sending the diagnostic request ID as a query parameter.
+  static const forwardRequestId = 'diagnostic_forward_request_id';
+
   static const _startKey = '__diagnostic_start';
   static const _traceKey = '__diagnostic_operation';
   static const _requestKey = '__diagnostic_request';
@@ -22,7 +26,11 @@ class DioLogInterceptor extends Interceptor {
     options.extra[_traceKey] = logger.currentTraceId ?? logger.newTraceId();
     options.extra[_inferredKey] =
         logger.currentTraceId == null || logger.currentTraceInferred;
-    options.extra[_requestKey] = logger.newTraceId();
+    final requestId = logger.newTraceId();
+    options.extra[_requestKey] = requestId;
+    if (options.extra[forwardRequestId] == true) {
+      options.queryParameters['request_id'] = requestId;
+    }
     // Capture context here: asynchronous Dio callbacks need not run in the
     // caller's zone, and each physical request still keeps its own request ID.
     for (final entry in {
