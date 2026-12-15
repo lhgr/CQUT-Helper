@@ -43,7 +43,7 @@ Future<void> openAppSettings(
     AppSettingsSection.backup => const BackupRestorePage(),
     AppSettingsSection.storage => const ClearCachePage(),
     AppSettingsSection.about => const AboutSettingsPage(),
-    AppSettingsSection.queryService => const QueryServiceSettingsPage(),
+    AppSettingsSection.queryService => QueryServiceSettingsPage(scope: scope),
     null => AppSettingsPage(initialScope: scope),
   };
   await Navigator.of(context)
@@ -84,8 +84,8 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
 
   String get _notificationSummary {
     return defaultTargetPlatform == TargetPlatform.iOS
-        ? '通知授权与课前提醒、调课查询'
-        : '课前提醒与调课通知增强';
+        ? '系统通知权限与课前提醒'
+        : '课前提醒、课程勿扰与系统权限';
   }
 
   String get _appearanceSummary {
@@ -121,7 +121,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                       SettingsSectionTile(
                         icon: Icons.dns_outlined,
                         title: '教务查询服务',
-                        subtitle: '用于考试安排与调课通知',
+                        subtitle: '考试安排与调课通知增强',
                         onTap: () =>
                             _openSection(AppSettingsSection.queryService),
                       ),

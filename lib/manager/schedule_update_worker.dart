@@ -33,6 +33,8 @@ void scheduleUpdateCallbackDispatcher() {
   ScheduleUpdateWorker.callbackDispatcher();
 }
 
+typedef _ForegroundConfig = ({String userId, String? noticeBaseUrl});
+
 class ScheduleUpdateWorker {
   static const String _taskName = 'schedule_notice_poll_task';
   static const String _immediateTaskUniqueName =
@@ -50,8 +52,8 @@ class ScheduleUpdateWorker {
   static const String _timeZoneOffset = '+08:00';
   static bool _loggerReady = false;
   static Future<void>? _foregroundSync;
-  static String? _foregroundUser;
-  static String? _lastForegroundUser;
+  static _ForegroundConfig? _foregroundConfig;
+  static _ForegroundConfig? _lastForegroundConfig;
   static DateTime? _lastForegroundSyncAt;
   static int _foregroundGeneration = 0;
   static Future<void> _androidSync = Future<void>.value();
@@ -68,8 +70,8 @@ class ScheduleUpdateWorker {
   static void debugResetForegroundState() {
     _foregroundGeneration++;
     _foregroundSync = null;
-    _foregroundUser = null;
-    _lastForegroundUser = null;
+    _foregroundConfig = null;
+    _lastForegroundConfig = null;
     _lastForegroundSyncAt = null;
     debugForegroundScheduleApiFactory = null;
   }
@@ -194,10 +196,6 @@ class ScheduleUpdateWorker {
     await Workmanager().initialize(scheduleUpdateCallbackDispatcher);
   }
 
-  static Future<void> markEnabledAtIfNeeded({required bool enabled}) {
-    return markScheduleUpdateWorkerEnabledAtIfNeeded(enabled: enabled);
-  }
-
   static Future<ScheduleBackgroundPollHealthSnapshot> loadHealthSnapshot() {
     if (LocalNotifications.isIOS) {
       return Future.value(
@@ -232,10 +230,16 @@ class ScheduleUpdateWorker {
 
   static Future<void> _syncAndroidFromPreferences(int generation) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final userId = (prefs.getString('account') ?? '').trim();
     final encryptedPassword =
-        ((await CredentialStore().readEncryptedPassword()) ?? '').trim();
-    final enabled = ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs);
+        userId.isNotEmpty &&
+            ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs)
+        ? ((await CredentialStore().readEncryptedPassword()) ?? '').trim()
+        : '';
+    await prefs.reload();
+    final settings = ScheduleSettingsManager.queryServiceSettingsIn(prefs);
+    final enabled = settings.canQueryNotices;
     if (generation != _androidSyncGeneration ||
         (prefs.getString('account') ?? '').trim() != userId) {
       return;
@@ -278,16 +282,13 @@ class ScheduleUpdateWorker {
       );
       return;
     }
-    final configuration = jsonEncode([
-      userId,
-      enabled,
-      await ScheduleSettingsManager.loadNoticeApiBaseUrl(),
-    ]);
+    final configuration = jsonEncode([userId, enabled, settings.baseUrl]);
     if (prefs.getString('schedule_worker_registration_config_v1') !=
         configuration) {
       await _cancelAllScheduledTasks();
       await clearScheduleUpdateWorkerDailyState();
     }
+    await markScheduleUpdateWorkerEnabledAtIfNeeded(enabled: true);
     await _scheduleImmediateTask(userId: userId, keepExisting: true);
     await _scheduleNextDailyTask(userId: userId, keepExisting: true);
     await _scheduleFallbackFromStoredStateIfNeeded(
@@ -306,24 +307,30 @@ class ScheduleUpdateWorker {
 
   static Future<void> _syncForegroundFromPreferences() async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final userId = (prefs.getString('account') ?? '').trim();
     if (userId.isEmpty) {
       _foregroundGeneration++;
-      _foregroundUser = null;
-      _lastForegroundUser = null;
+      _foregroundConfig = null;
+      _lastForegroundConfig = null;
       _lastForegroundSyncAt = null;
       await CourseReminderScheduler.cancelAll();
       return;
     }
+    final settings = ScheduleSettingsManager.queryServiceSettingsIn(prefs);
+    final config = (
+      userId: userId,
+      noticeBaseUrl: settings.canQueryNotices ? settings.baseUrl : null,
+    );
     final pending = _foregroundSync;
     if (pending != null) {
-      if (_foregroundUser == userId) return pending;
+      if (_foregroundConfig == config) return pending;
       _foregroundGeneration++;
       await pending;
-      // Re-read the account after the previous account's request completes.
+      // Re-read account and settings after the previous request completes.
       return _syncForegroundFromPreferences();
     }
-    if (_lastForegroundUser == userId &&
+    if (_lastForegroundConfig == config &&
         _lastForegroundSyncAt != null &&
         DateTime.now().difference(_lastForegroundSyncAt!) <
             const Duration(seconds: 30)) {
@@ -342,19 +349,19 @@ class ScheduleUpdateWorker {
       return;
     }
     final generation = _foregroundGeneration;
-    _foregroundUser = userId;
+    _foregroundConfig = config;
     final future = _refreshForeground(userId, generation);
     _foregroundSync = future;
     try {
       await future;
       if (generation == _foregroundGeneration) {
-        _lastForegroundUser = userId;
+        _lastForegroundConfig = config;
         _lastForegroundSyncAt = DateTime.now();
       }
     } finally {
       if (identical(_foregroundSync, future)) {
         _foregroundSync = null;
-        _foregroundUser = null;
+        _foregroundConfig = null;
       }
     }
   }
@@ -432,10 +439,15 @@ class ScheduleUpdateWorker {
       if (!isCurrentAccount()) return;
       await AcademicCalendarManager.instance.initializeFromPreferences();
       if (!isCurrentAccount()) return;
-      // The existing notice pipeline owns consent and service availability.
-      if (ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs) &&
-          encryptedPassword.isNotEmpty) {
-        await _runTask(_taskName, {'userId': userId, 'trigger': 'foreground'});
+      if (encryptedPassword.isNotEmpty) {
+        final settings =
+            await ScheduleSettingsManager.loadQueryServiceSettings();
+        if (!isCurrentAccount()) return;
+        await Future.wait([
+          if (settings.canQueryExams) ExamRepository.instance.refresh(),
+          if (settings.canQueryNotices)
+            _runTask(_taskName, {'userId': userId, 'trigger': 'foreground'}),
+        ]);
       }
       if (!isCurrentAccount()) return;
       await CourseReminderScheduler.rescheduleForUser(userId);
@@ -803,6 +815,10 @@ class ScheduleUpdateWorker {
     if ((prefs.getString('account') ?? '').trim() != userId) {
       return done(status: 'skip_stale_account');
     }
+    if (!isWidgetManual &&
+        !ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs)) {
+      return done(status: 'skip_disabled');
+    }
     if (userId.isEmpty || encryptedPassword.isEmpty) {
       if (isWidgetManual && userId.isNotEmpty) {
         await ScheduleRefreshState.markFailure(
@@ -829,7 +845,9 @@ class ScheduleUpdateWorker {
     final scheduleApi = ScheduleApi();
     if (isWidgetManual) {
       // Run both sources independently; exam failure preserves its last snapshot.
-      final examRefresh = ExamRepository.instance.refresh(force: true);
+      final examRefresh = ScheduleSettingsManager.isExamQueryEnabledIn(prefs)
+          ? ExamRepository.instance.refresh(force: true)
+          : null;
       enterStage('widget_manual_refresh');
       diagnosticOutcome.addAll({
         'network_attempted': true,
@@ -1075,27 +1093,26 @@ class ScheduleUpdateWorker {
     }
 
     diagnosticOutcome.addAll(pipeline.diagnosticProgress);
-    if (!_isAndroid &&
-        ((prefs.getString('account') ?? '').trim() != userId ||
-            !ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs))) {
+    await prefs.reload();
+    if ((prefs.getString('account') ?? '').trim() != userId ||
+        !ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs)) {
       return done(status: 'skip_stale_account');
     }
-    // The exam API is independent of the notice service, so refresh exams on
-    // every daily run regardless of whether the notice pipeline found changes.
-    // refresh() honors the 30-minute cache, so foreground resumes coalesce.
-    enterStage('exam_refresh');
-    try {
-      await ExamRepository.instance.refresh();
-      diagnosticOutcome['exam_refresh'] = 'succeeded';
-    } catch (error, stackTrace) {
-      diagnosticOutcome['exam_refresh'] = 'failed';
-      AppLogger.I.warn(
-        'ScheduleUpdateWorker',
-        'background exam refresh failed',
-        error: error,
-        stackTrace: stackTrace,
-        fields: {'trigger': trigger},
-      );
+    if (_isAndroid && ScheduleSettingsManager.isExamQueryEnabledIn(prefs)) {
+      enterStage('exam_refresh');
+      try {
+        await ExamRepository.instance.refresh();
+        diagnosticOutcome['exam_refresh'] = 'succeeded';
+      } catch (error, stackTrace) {
+        diagnosticOutcome['exam_refresh'] = 'failed';
+        AppLogger.I.warn(
+          'ScheduleUpdateWorker',
+          'background exam refresh failed',
+          error: error,
+          stackTrace: stackTrace,
+          fields: {'trigger': trigger},
+        );
+      }
     }
     if (result.apiClosed || result.changes.isEmpty) {
       return done(
@@ -1113,6 +1130,11 @@ class ScheduleUpdateWorker {
       );
     }
 
+    await prefs.reload();
+    if ((prefs.getString('account') ?? '').trim() != userId ||
+        !ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs)) {
+      return done(status: 'skip_stale_account');
+    }
     enterStage('write_pending_changes');
     await writeScheduleUpdateWorkerPendingChanges(
       prefs: prefs,
@@ -1273,12 +1295,18 @@ class ScheduleUpdateWorker {
     required Map<String, dynamic>? inputData,
   }) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final userId = (prefs.getString('account') ?? '').trim();
     final scheduledUserId = ((inputData?['userId'] ?? '').toString()).trim();
     final encryptedPassword =
-        ((await CredentialStore().readEncryptedPassword()) ?? '').trim();
+        userId.isNotEmpty &&
+            ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs)
+        ? ((await CredentialStore().readEncryptedPassword()) ?? '').trim()
+        : '';
+    await prefs.reload();
     if (!ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs) ||
         userId.isEmpty ||
+        (prefs.getString('account') ?? '').trim() != userId ||
         encryptedPassword.isEmpty ||
         (scheduledUserId.isNotEmpty && scheduledUserId != userId)) {
       await _cancelAllScheduledTasks();

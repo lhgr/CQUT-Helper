@@ -1,6 +1,7 @@
 package com.dawndrizzle.wing.cqut.widget
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.text.format.DateUtils
 import org.json.JSONArray
@@ -100,13 +101,16 @@ object TodayWidgetData {
     snapshot?.exams?.let { return it }
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val account = prefs.getString("${FLUTTER_PREFIX}account", null)?.trim().orEmpty()
-    val raw = if (account.isEmpty()) null else prefs.getString("${FLUTTER_PREFIX}exam_cache_v1_$account", null)
+    val raw = loadExamCache(prefs, account)
     snapshot?.examCacheRaw = raw
-    val result = if (account.isEmpty()) emptyList() else try {
-      parseExams(raw)
-    } catch (_: Exception) { emptyList() }
+    val result = parseExams(raw)
     snapshot?.exams = result
     return result
+  }
+
+  private fun loadExamCache(prefs: SharedPreferences, account: String): String? {
+    if (account.isEmpty() || !isQueryEnabled(prefs, KEY_EXAM_QUERY_ENABLED)) return null
+    return prefs.getString("${FLUTTER_PREFIX}exam_cache_v1_$account", null)
   }
 
   internal fun parseExams(raw: String?): List<ExamItem> {
@@ -206,6 +210,10 @@ object TodayWidgetData {
   private const val KEY_COURSE_COLOR_MAP_PREFIX = "${FLUTTER_PREFIX}schedule_course_color_map_v1_"
   private const val KEY_BACKGROUND_POLLING_ENABLED =
     "${FLUTTER_PREFIX}schedule_background_polling_enabled"
+  private const val KEY_EXAM_QUERY_ENABLED = "${FLUTTER_PREFIX}schedule_exam_query_enabled"
+  private const val KEY_QUERY_CONSENT_VERSION = "${FLUTTER_PREFIX}schedule_notice_privacy_consent_version"
+  // Matches ScheduleSettingsManager.currentNoticePrivacyConsentVersion.
+  private const val QUERY_CONSENT_VERSION = 3L
   private const val KEY_LAST_SUCCESSFUL_REFRESH_AT_PREFIX =
     "${FLUTTER_PREFIX}schedule_last_successful_refresh_at_"
   private const val KEY_WIDGET_REFRESH_STATE_PREFIX =
@@ -311,8 +319,14 @@ object TodayWidgetData {
   }
 
   fun isNoticePollingEnabled(context: Context): Boolean =
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .getBoolean(KEY_BACKGROUND_POLLING_ENABLED, false)
+    isQueryEnabled(
+      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+      KEY_BACKGROUND_POLLING_ENABLED,
+    )
+
+  private fun isQueryEnabled(prefs: SharedPreferences, featureKey: String): Boolean =
+    prefs.getBoolean(featureKey, false) &&
+      prefs.getLong(KEY_QUERY_CONSENT_VERSION, 0) == QUERY_CONSENT_VERSION
 
   internal fun applyRefreshPolicy(
     presentation: RefreshPresentation,
@@ -400,7 +414,7 @@ object TodayWidgetData {
         .getString("$KEY_LAST_SUCCESSFUL_REFRESH_AT_PREFIX$account", null)
         ?.let(::parseIso8601Millis)
         ?: migrateLegacyRefreshAt(context, prefs, account)
-    val pollingEnabled = prefs.getBoolean(KEY_BACKGROUND_POLLING_ENABLED, false)
+    val pollingEnabled = isQueryEnabled(prefs, KEY_BACKGROUND_POLLING_ENABLED)
     val presentation = idleRefreshPresentation(
       hasCoveredRequiredDate = hasCoveredRequiredDate,
       hasAnyScheduleCache = hasAnyScheduleCache,
@@ -1078,9 +1092,13 @@ object TodayWidgetData {
       } else {
         null
       }
-    loadExams(context)
-    val examJson = WidgetRenderSnapshot.current.get()?.examCacheRaw
-      ?: if (account.isNotBlank()) prefs.getString("${FLUTTER_PREFIX}exam_cache_v1_$account", null) else null
+    val snapshot = WidgetRenderSnapshot.current.get()
+    val examJson = if (snapshot == null) {
+      loadExamCache(prefs, account)
+    } else {
+      loadExams(context)
+      snapshot.examCacheRaw
+    }
     return sha256Hex(displayedScheduleFingerprint(account, term, week, scheduleJson) + "\u0000" + examJson.orEmpty())
   }
 

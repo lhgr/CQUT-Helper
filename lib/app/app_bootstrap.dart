@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cqut_helper/manager/background_image_temp_manager.dart';
 import 'package:cqut_helper/manager/academic_calendar_manager.dart';
+import 'package:cqut_helper/manager/exam_reminder_scheduler.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/schedule_update_worker.dart';
 import 'package:cqut_helper/manager/theme_manager.dart';
@@ -82,6 +83,10 @@ Future<void> _runAfterFirstFrame() async {
     _runBackgroundStartupStage(
       'schedule_preferences',
       ScheduleUpdateWorker.syncFromPreferences,
+    ),
+    _runBackgroundStartupStage(
+      'exam_reminders',
+      ExamReminderScheduler.cancelIfQueryDisabled,
     ),
     if (!LocalNotifications.isIOS)
       _runBackgroundStartupStage(

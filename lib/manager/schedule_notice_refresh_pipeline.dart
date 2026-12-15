@@ -133,7 +133,9 @@ class ScheduleNoticeRefreshPipeline {
     _completedStages.add(_stage);
     _enterStage('validate_credentials');
     final prefs = await prefsProvider();
-    if (!ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs)) {
+    await prefs.reload();
+    final settings = ScheduleSettingsManager.queryServiceSettingsIn(prefs);
+    if (!settings.canQueryNotices) {
       return _skip('disabled');
     }
     final userId = (prefs.getString('account') ?? '').trim();
@@ -142,9 +144,16 @@ class ScheduleNoticeRefreshPipeline {
     if (userId.isEmpty || encryptedPassword.isEmpty) {
       return _skip('missing_credentials');
     }
-    bool isCurrentAccount() =>
-        (prefs.getString('account') ?? '').trim() == userId &&
-        ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs);
+    bool isCurrentAccount() {
+      final currentSettings = ScheduleSettingsManager.queryServiceSettingsIn(
+        prefs,
+      );
+      return (prefs.getString('account') ?? '').trim() == userId &&
+          currentSettings.canQueryNotices &&
+          currentSettings.baseUrl == settings.baseUrl;
+    }
+
+    await prefs.reload();
     if (!isCurrentAccount()) return _skip('stale_account');
 
     _completedStages.add(_stage);
@@ -166,6 +175,7 @@ class ScheduleNoticeRefreshPipeline {
     }
     _completedStages.add(_stage);
     _enterStage('compare_notices');
+    await prefs.reload();
     if (!isCurrentAccount()) return _skip('stale_account');
     final polledYearTerm = pollData.yearTerm.trim();
     if (polledYearTerm.isNotEmpty && polledYearTerm != yearTerm) {
@@ -256,6 +266,7 @@ class ScheduleNoticeRefreshPipeline {
     _enterStage('refresh_affected_weeks');
     try {
       for (final week in affectedWeeks) {
+        await prefs.reload();
         if (!isCurrentAccount()) return _skip('stale_account');
         await refreshWeek(week, yearTerm);
         _refreshedWeekCount++;
@@ -290,6 +301,7 @@ class ScheduleNoticeRefreshPipeline {
     });
 
     _enterStage('write_notice_state');
+    await prefs.reload();
     if (!isCurrentAccount()) return _skip('stale_account');
     final newState = <String, dynamic>{
       'updatedAt': DateTime.now().millisecondsSinceEpoch,

@@ -16,9 +16,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'app_settings_page.dart';
 import 'schedule_background_crop_page.dart';
 import 'schedule_layout_preview.dart';
 import 'settings_schedule_scope.dart';
+import 'settings_section_tile.dart';
 
 class ScheduleCoursesSettingsPage extends StatefulWidget {
   final SettingsScheduleScope scope;
@@ -140,8 +142,6 @@ class _ScheduleCoursesSettingsPageState
         await _manager.save(
           showWeekend: showWeekend,
           timeInfoEnabled: timeInfoEnabled,
-          backgroundPollingEnabled: _manager.backgroundPollingEnabled,
-          noticeApiBaseUrl: _manager.noticeApiBaseUrl,
         );
       } else {
         await _manager.saveLayoutSettings(layout);
@@ -168,8 +168,6 @@ class _ScheduleCoursesSettingsPageState
             await _manager.save(
               showWeekend: previousShowWeekend,
               timeInfoEnabled: previousTimeInfoEnabled,
-              backgroundPollingEnabled: _manager.backgroundPollingEnabled,
-              noticeApiBaseUrl: _manager.noticeApiBaseUrl,
             );
           } else {
             await _manager.saveLayoutSettings(previousLayout);
@@ -335,6 +333,21 @@ class _ScheduleCoursesSettingsPageState
                     subtitle: const Text('背景、网格和课程卡片样式'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: _openLayoutSettings,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Card(
+                  elevation: 0,
+                  child: SettingsSectionTile(
+                    icon: Icons.dns_outlined,
+                    title: '教务查询服务',
+                    subtitle: '在课表中显示考试与调课信息',
+                    onTap: () => openAppSettings(
+                      context,
+                      section: AppSettingsSection.queryService,
+                      userId: widget.scope.userId,
+                      yearTerm: widget.scope.yearTerm,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 24),

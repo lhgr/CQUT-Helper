@@ -1,5 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/foundation.dart';
+import 'package:cqut_helper/manager/exam_repository.dart';
 import 'package:cqut_helper/utils/schedule_background_brightness_analyzer.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 
@@ -16,6 +17,24 @@ enum ScheduleColorMode { auto, light, dark, followApp }
 
 enum CourseAutoMode { off, dnd, silent }
 
+@immutable
+class QueryServiceSettings {
+  final String baseUrl;
+  final bool consented;
+  final bool noticeEnabled;
+  final bool examsEnabled;
+
+  const QueryServiceSettings({
+    required this.baseUrl,
+    required this.consented,
+    required this.noticeEnabled,
+    required this.examsEnabled,
+  });
+
+  bool get canQueryNotices => consented && noticeEnabled;
+  bool get canQueryExams => consented && examsEnabled;
+}
+
 class ScheduleSettingsManager {
   static ScheduleLayoutSettings _cachedLayoutSettings =
       const ScheduleLayoutSettings();
@@ -31,14 +50,13 @@ class ScheduleSettingsManager {
   static const String _prefsKeyTimeInfoEnabled = 'schedule_time_info_enabled';
   static const String backgroundPollingEnabledKey =
       'schedule_background_polling_enabled';
+  static const String examQueryEnabledKey = 'schedule_exam_query_enabled';
   static const String noticePrivacyConsentVersionKey =
       'schedule_notice_privacy_consent_version';
-  static const int currentNoticePrivacyConsentVersion = 2;
-  static const String customServiceRiskWarningVersionKey =
-      'schedule_notice_custom_service_warning_version';
-  static const int currentCustomServiceRiskWarningVersion = 1;
+  static const int currentNoticePrivacyConsentVersion = 3;
   static const String _prefsKeyNoticeApiBaseUrl =
       'schedule_notice_api_base_url';
+  static Future<void>? _querySettingsWrites;
   static const String remindersEnabledKey = 'schedule_course_reminders_enabled';
   static const String defaultReminderMinutesKey =
       'schedule_default_reminder_minutes';
@@ -76,7 +94,6 @@ class ScheduleSettingsManager {
   bool weekendMakeupNoticeDismissed = false;
   bool timeInfoEnabled = true;
   bool backgroundPollingEnabled = false;
-  String noticeApiBaseUrl = officialNoticeApiBaseUrl;
   bool remindersEnabled = false;
   int defaultReminderMinutes = 10;
   bool defaultReminderAtStart = false;
@@ -87,18 +104,8 @@ class ScheduleSettingsManager {
 
   static String normalizeNoticeApiBaseUrl(String raw) {
     final value = raw.trim();
-    if (value.isEmpty) return officialNoticeApiBaseUrl;
-    final parsed = Uri.tryParse(value);
-    if (parsed == null ||
-        !parsed.hasScheme ||
-        parsed.scheme != 'https' ||
-        (parsed.host.isEmpty && !parsed.hasAuthority) ||
-        (parsed.path.isNotEmpty && parsed.path != '/')) {
-      return officialNoticeApiBaseUrl;
-    }
-    final normalized = parsed.replace(path: '', query: null, fragment: null);
-    final text = normalized.toString();
-    return text.endsWith('/') ? text.substring(0, text.length - 1) : text;
+    if (!isValidNoticeApiBaseUrl(value)) return officialNoticeApiBaseUrl;
+    return Uri.parse(value).replace(path: '').toString();
   }
 
   static bool isValidNoticeApiBaseUrl(String raw) {
@@ -107,73 +114,139 @@ class ScheduleSettingsManager {
     final parsed = Uri.tryParse(value);
     if (parsed == null) return false;
     if (parsed.scheme != 'https') return false;
-    if (parsed.host.isEmpty && !parsed.hasAuthority) return false;
+    if (parsed.host.isEmpty || parsed.userInfo.isNotEmpty) return false;
     if (parsed.path.isNotEmpty && parsed.path != '/') return false;
-    if (parsed.query.isNotEmpty || parsed.fragment.isNotEmpty) return false;
+    if (parsed.hasQuery || parsed.hasFragment) return false;
     return true;
   }
 
   static Future<String> loadNoticeApiBaseUrl() async {
+    return (await loadQueryServiceSettings()).baseUrl;
+  }
+
+  static String _noticeApiBaseUrlIn(SharedPreferences prefs) =>
+      normalizeNoticeApiBaseUrl(
+        prefs.getString(_prefsKeyNoticeApiBaseUrl) ?? '',
+      );
+
+  static Future<QueryServiceSettings> loadQueryServiceSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_prefsKeyNoticeApiBaseUrl) ?? '';
-    if (!isValidNoticeApiBaseUrl(raw)) {
-      return officialNoticeApiBaseUrl;
+    await prefs.reload();
+    return queryServiceSettingsIn(prefs);
+  }
+
+  static QueryServiceSettings queryServiceSettingsIn(SharedPreferences prefs) {
+    final consented = _hasQueryServiceConsent(prefs);
+    return QueryServiceSettings(
+      baseUrl: _noticeApiBaseUrlIn(prefs),
+      consented: consented,
+      noticeEnabled:
+          consented && (prefs.getBool(backgroundPollingEnabledKey) ?? false),
+      examsEnabled: consented && (prefs.getBool(examQueryEnabledKey) ?? false),
+    );
+  }
+
+  static Future<void> saveQueryServiceSettings({
+    required String baseUrl,
+    required bool consented,
+    required bool noticeEnabled,
+    required bool examsEnabled,
+  }) async {
+    if (baseUrl.trim().isNotEmpty && !isValidNoticeApiBaseUrl(baseUrl)) {
+      throw ArgumentError.value(baseUrl, 'baseUrl', '需要 HTTPS 服务根地址');
     }
-    return normalizeNoticeApiBaseUrl(raw);
+    await _saveQueryServiceSettings(
+      baseUrl: normalizeNoticeApiBaseUrl(baseUrl),
+      consented: consented,
+      noticeEnabled: noticeEnabled,
+      examsEnabled: examsEnabled,
+    );
   }
 
-  static Future<void> saveQueryServiceBaseUrl(String value) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _prefsKeyNoticeApiBaseUrl,
-      normalizeNoticeApiBaseUrl(value),
-    );
+  static Future<void> _saveQueryServiceSettings({
+    String? baseUrl,
+    required bool consented,
+    required bool noticeEnabled,
+    required bool examsEnabled,
+  }) async {
+    final pending = _querySettingsWrites;
+    final write = () async {
+      await pending;
+      final prefs = await SharedPreferences.getInstance();
+      final previous = queryServiceSettingsIn(prefs);
+      final addressChanged = baseUrl != null && baseUrl != previous.baseUrl;
+      if ((!consented || addressChanged) &&
+          !await prefs.remove(noticePrivacyConsentVersionKey)) {
+        throw StateError('教务查询隐私授权更新失败');
+      }
+      if (!await prefs.setBool(
+            backgroundPollingEnabledKey,
+            consented && noticeEnabled,
+          ) ||
+          !await prefs.setBool(
+            examQueryEnabledKey,
+            consented && examsEnabled,
+          ) ||
+          (baseUrl != null &&
+              !await prefs.setString(_prefsKeyNoticeApiBaseUrl, baseUrl))) {
+        throw StateError('教务查询设置保存失败');
+      }
+      if (consented &&
+          !await prefs.setInt(
+            noticePrivacyConsentVersionKey,
+            currentNoticePrivacyConsentVersion,
+          )) {
+        throw StateError('教务查询隐私授权保存失败');
+      }
+      return (
+        noticesChanged:
+            previous.canQueryNotices != (consented && noticeEnabled),
+        examsChanged:
+            previous.canQueryExams != (consented && examsEnabled) ||
+            (previous.canQueryExams && addressChanged),
+      );
+    }();
+    final barrier = write.then<void>((_) {}, onError: (Object _) {});
+    _querySettingsWrites = barrier;
+    final changes = await write.whenComplete(() {
+      if (identical(_querySettingsWrites, barrier)) _querySettingsWrites = null;
+    });
     settingsEpoch.value++;
+    if (changes.examsChanged) {
+      await ExamRepository.instance.onQuerySettingsChanged();
+    } else if (changes.noticesChanged) {
+      await WidgetUpdater.updateTodayWidget(trigger: 'notice_polling_changed');
+    }
   }
 
-  static bool isNoticeEnhancementEnabledIn(SharedPreferences prefs) {
-    final enabled = prefs.getBool(backgroundPollingEnabledKey) ?? false;
-    final consentVersion = prefs.getInt(noticePrivacyConsentVersionKey) ?? 0;
-    return enabled && consentVersion >= currentNoticePrivacyConsentVersion;
-  }
+  static bool _hasQueryServiceConsent(SharedPreferences prefs) =>
+      prefs.getInt(noticePrivacyConsentVersionKey) ==
+      currentNoticePrivacyConsentVersion;
 
-  static Future<bool> isNoticeEnhancementEnabled() async {
-    final prefs = await SharedPreferences.getInstance();
-    return isNoticeEnhancementEnabledIn(prefs);
-  }
+  static bool isNoticeEnhancementEnabledIn(SharedPreferences prefs) =>
+      _hasQueryServiceConsent(prefs) &&
+      (prefs.getBool(backgroundPollingEnabledKey) ?? false);
 
-  static Future<void> markNoticePrivacyConsentAccepted() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(
-      noticePrivacyConsentVersionKey,
-      currentNoticePrivacyConsentVersion,
-    );
-  }
+  static Future<bool> isNoticeEnhancementEnabled() async =>
+      (await loadQueryServiceSettings()).canQueryNotices;
+
+  static bool isExamQueryEnabledIn(SharedPreferences prefs) =>
+      _hasQueryServiceConsent(prefs) &&
+      (prefs.getBool(examQueryEnabledKey) ?? false);
+
+  static Future<bool> isExamQueryEnabled() async =>
+      (await loadQueryServiceSettings()).canQueryExams;
 
   static bool isOfficialNoticeApiBaseUrl(String raw) {
     return normalizeNoticeApiBaseUrl(raw) == officialNoticeApiBaseUrl;
   }
 
-  static Future<bool> shouldShowCustomServiceRiskWarning() async {
-    final prefs = await SharedPreferences.getInstance();
-    final acceptedVersion =
-        prefs.getInt(customServiceRiskWarningVersionKey) ?? 0;
-    return acceptedVersion < currentCustomServiceRiskWarningVersion;
-  }
-
-  static Future<void> suppressCustomServiceRiskWarning() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(
-      customServiceRiskWarningVersionKey,
-      currentCustomServiceRiskWarningVersion,
-    );
-  }
-
-  static Future<void> disableNoticeEnhancementForLogout() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(backgroundPollingEnabledKey, false);
-    await prefs.remove(noticePrivacyConsentVersionKey);
-  }
+  static Future<void> clearQueryServiceAuthorization() =>
+      _saveQueryServiceSettings(
+        consented: false,
+        noticeEnabled: false,
+        examsEnabled: false,
+      );
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -219,16 +292,7 @@ class ScheduleSettingsManager {
     weekendMakeupNoticeDismissed =
         prefs.getBool(weekendMakeupNoticeDismissedKey) ?? false;
     timeInfoEnabled = prefs.getBool(_prefsKeyTimeInfoEnabled) ?? true;
-    final wasPreviouslyEnabled =
-        prefs.getBool(backgroundPollingEnabledKey) ?? false;
     backgroundPollingEnabled = isNoticeEnhancementEnabledIn(prefs);
-    if (wasPreviouslyEnabled && !backgroundPollingEnabled) {
-      await prefs.setBool(backgroundPollingEnabledKey, false);
-    }
-    final savedBaseUrl = prefs.getString(_prefsKeyNoticeApiBaseUrl) ?? '';
-    noticeApiBaseUrl = isValidNoticeApiBaseUrl(savedBaseUrl)
-        ? normalizeNoticeApiBaseUrl(savedBaseUrl)
-        : officialNoticeApiBaseUrl;
     remindersEnabled = prefs.getBool(remindersEnabledKey) ?? false;
     defaultReminderMinutes = (prefs.getInt(defaultReminderMinutesKey) ?? 10)
         .clamp(1, 120);
@@ -395,27 +459,15 @@ class ScheduleSettingsManager {
   Future<void> save({
     required bool showWeekend,
     required bool timeInfoEnabled,
-    required bool backgroundPollingEnabled,
-    required String noticeApiBaseUrl,
     bool notify = true,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final pollingChanged =
-        (prefs.getBool(backgroundPollingEnabledKey) ?? false) !=
-        backgroundPollingEnabled;
     this.showWeekend = showWeekend;
     this.timeInfoEnabled = timeInfoEnabled;
-    this.backgroundPollingEnabled = backgroundPollingEnabled;
-    this.noticeApiBaseUrl = normalizeNoticeApiBaseUrl(noticeApiBaseUrl);
 
     await prefs.setBool(_prefsKeyShowWeekend, showWeekend);
     await prefs.setBool(_prefsKeyTimeInfoEnabled, timeInfoEnabled);
     await prefs.remove('schedule_update_show_diff');
-    await prefs.setBool(backgroundPollingEnabledKey, backgroundPollingEnabled);
-    await prefs.setString(_prefsKeyNoticeApiBaseUrl, this.noticeApiBaseUrl);
-    if (pollingChanged) {
-      await WidgetUpdater.updateTodayWidget(trigger: 'notice_polling_changed');
-    }
     if (notify) settingsEpoch.value++;
   }
 }

@@ -9,7 +9,6 @@ void main() {
 
   test('调课通知开关持久化后立即更新组件，重复保存不触发', () async {
     SharedPreferences.setMockInitialValues({});
-    final manager = ScheduleSettingsManager();
     final received = <bool>[];
     WidgetUpdater.debugIsAndroidOverride = true;
     WidgetUpdater.debugMethodInvoker = (method, arguments) async {
@@ -20,11 +19,11 @@ void main() {
       expect(arguments['trigger'], 'notice_polling_changed');
     };
     for (final enabled in [true, true, false]) {
-      await manager.save(
-        showWeekend: true,
-        timeInfoEnabled: true,
-        backgroundPollingEnabled: enabled,
-        noticeApiBaseUrl: ScheduleSettingsManager.officialNoticeApiBaseUrl,
+      await ScheduleSettingsManager.saveQueryServiceSettings(
+        baseUrl: ScheduleSettingsManager.officialNoticeApiBaseUrl,
+        consented: true,
+        noticeEnabled: enabled,
+        examsEnabled: false,
       );
     }
     expect(received, [true, false]);
@@ -137,36 +136,72 @@ void main() {
     expect(prefs.getString(ScheduleSettingsManager.courseAutoModeKey), 'off');
   });
 
-  group('ScheduleSettingsManager 调课通知增强授权', () {
-    test('旧版仅开启轮询但没有新版隐私同意时会自动关闭', () async {
+  group('ScheduleSettingsManager 教务查询服务授权', () {
+    test('旧同意失效，接受新版说明不会恢复旧开关', () async {
       SharedPreferences.setMockInitialValues({
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
+        ScheduleSettingsManager.examQueryEnabledKey: true,
         ScheduleSettingsManager.noticePrivacyConsentVersionKey:
             ScheduleSettingsManager.currentNoticePrivacyConsentVersion - 1,
       });
 
-      final manager = ScheduleSettingsManager();
-      await manager.load();
-      final prefs = await SharedPreferences.getInstance();
+      final old = await ScheduleSettingsManager.loadQueryServiceSettings();
+      expect(old.consented, isFalse);
+      expect(old.noticeEnabled, isFalse);
+      expect(old.examsEnabled, isFalse);
 
-      expect(manager.backgroundPollingEnabled, isFalse);
-      expect(
-        prefs.getBool(ScheduleSettingsManager.backgroundPollingEnabledKey),
-        isFalse,
+      await ScheduleSettingsManager.saveQueryServiceSettings(
+        baseUrl: old.baseUrl,
+        consented: true,
+        noticeEnabled: old.noticeEnabled,
+        examsEnabled: old.examsEnabled,
       );
+      final current = await ScheduleSettingsManager.loadQueryServiceSettings();
+      expect(current.consented, isTrue);
+      expect(current.canQueryNotices, isFalse);
+      expect(current.canQueryExams, isFalse);
     });
 
-    test('开关与当前隐私同意版本同时存在时保持开启', () async {
-      SharedPreferences.setMockInitialValues({
-        ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
-      });
+    test('没有隐私同意时无法保存已开启状态', () async {
+      SharedPreferences.setMockInitialValues({});
+      await ScheduleSettingsManager.saveQueryServiceSettings(
+        baseUrl: '',
+        consented: false,
+        noticeEnabled: true,
+        examsEnabled: true,
+      );
+      final settings = await ScheduleSettingsManager.loadQueryServiceSettings();
+      expect(settings.consented, isFalse);
+      expect(settings.noticeEnabled, isFalse);
+      expect(settings.examsEnabled, isFalse);
+    });
 
+    test('考试可独立开启且课表保存不回写查询设置，退出撤销授权', () async {
+      SharedPreferences.setMockInitialValues({});
       final manager = ScheduleSettingsManager();
       await manager.load();
+      const baseUrl = 'https://query.example.com';
+      final before = ScheduleSettingsManager.settingsEpoch.value;
 
-      expect(manager.backgroundPollingEnabled, isTrue);
+      await ScheduleSettingsManager.saveQueryServiceSettings(
+        baseUrl: '$baseUrl/',
+        consented: true,
+        noticeEnabled: false,
+        examsEnabled: true,
+      );
+      expect(ScheduleSettingsManager.settingsEpoch.value, before + 1);
+      await manager.save(showWeekend: true, timeInfoEnabled: false);
+      final settings = await ScheduleSettingsManager.loadQueryServiceSettings();
+      expect(settings.baseUrl, baseUrl);
+      expect(settings.canQueryNotices, isFalse);
+      expect(settings.canQueryExams, isTrue);
+
+      await ScheduleSettingsManager.clearQueryServiceAuthorization();
+      final cleared = await ScheduleSettingsManager.loadQueryServiceSettings();
+      expect(cleared.baseUrl, baseUrl);
+      expect(cleared.consented, isFalse);
+      expect(cleared.canQueryNotices, isFalse);
+      expect(cleared.canQueryExams, isFalse);
     });
 
     test('远程调课服务只接受 HTTPS 地址', () {
@@ -196,21 +231,6 @@ void main() {
         isFalse,
       );
     });
-
-    test('自定义服务风险提示可按版本设为不再提示', () async {
-      SharedPreferences.setMockInitialValues({});
-      expect(
-        await ScheduleSettingsManager.shouldShowCustomServiceRiskWarning(),
-        isTrue,
-      );
-
-      await ScheduleSettingsManager.suppressCustomServiceRiskWarning();
-
-      expect(
-        await ScheduleSettingsManager.shouldShowCustomServiceRiskWarning(),
-        isFalse,
-      );
-    });
   });
 
   test('保存任意课表设置会通知统一设置监听器', () async {
@@ -219,12 +239,7 @@ void main() {
     await manager.load();
     final before = ScheduleSettingsManager.settingsEpoch.value;
 
-    await manager.save(
-      showWeekend: true,
-      timeInfoEnabled: true,
-      backgroundPollingEnabled: false,
-      noticeApiBaseUrl: ScheduleSettingsManager.officialNoticeApiBaseUrl,
-    );
+    await manager.save(showWeekend: true, timeInfoEnabled: true);
 
     expect(ScheduleSettingsManager.settingsEpoch.value, before + 1);
   });

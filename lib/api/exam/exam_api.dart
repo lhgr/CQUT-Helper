@@ -24,10 +24,12 @@ class ExamApi {
     required String baseUrl,
     required String username,
     required String encryptedPassword,
+    CancelToken? cancelToken,
   }) async {
     try {
       final response = await _dio.post<dynamic>(
         '$baseUrl/api/jwxt/exams',
+        cancelToken: cancelToken,
         options: Options(extra: {DioLogInterceptor.forwardRequestId: true}),
         data: {'username': username, 'encrypted_password': encryptedPassword},
       );

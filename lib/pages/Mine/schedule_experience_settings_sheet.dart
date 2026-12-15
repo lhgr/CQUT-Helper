@@ -144,7 +144,7 @@ class _ScheduleExperienceSettingsSheetState
             Text(
               defaultTargetPlatform == TargetPlatform.iOS
                   ? '课前提醒依据本机已同步课表安排，打开应用时同步并续排近期提醒。'
-                  : '课前提醒依据本机已同步的课表安排；调课通知增强可在通知设置中单独开启。',
+                  : '课前提醒依据本机已同步的课表安排。',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),

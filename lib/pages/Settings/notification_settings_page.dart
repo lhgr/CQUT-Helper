@@ -1,20 +1,15 @@
 import 'package:flutter/foundation.dart';
-import 'package:cqut_helper/api/notice/notice_api.dart';
-import 'package:cqut_helper/manager/credential_store.dart';
 import 'package:cqut_helper/manager/course_reminder_scheduler.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
-import 'package:cqut_helper/manager/schedule_update_worker.dart';
 import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/course_reminder_mode.dart';
 import 'package:cqut_helper/utils/android_background_restrictions.dart';
 import 'package:cqut_helper/widgets/app_select_field.dart';
-import 'package:cqut_helper/widgets/background_polling_setup_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'settings_schedule_scope.dart';
 import 'settings_section_tile.dart';
-import 'query_service_settings_page.dart';
 import 'reminder_readiness.dart';
 import 'app_settings_page.dart';
 
@@ -31,7 +26,6 @@ class NotificationSettingsPage extends StatefulWidget {
 class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     with WidgetsBindingObserver {
   final ScheduleSettingsManager _manager = ScheduleSettingsManager();
-  final TextEditingController _serviceController = TextEditingController();
   bool get _isIOS => defaultTargetPlatform == TargetPlatform.iOS;
   bool _loading = true;
   bool _working = false;
@@ -46,10 +40,6 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
   bool _permissionRefreshInProgress = false;
   CourseAutoMode? _pendingCourseAutoMode;
   String? _pendingPermissionKind;
-  bool _pollingEnabled = false;
-  ScheduleBackgroundPollHealthSnapshot? _health;
-  String _availabilityMessage = '';
-  bool _testingAvailability = false;
 
   @override
   void initState() {
@@ -61,7 +51,6 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _serviceController.dispose();
     super.dispose();
   }
 
@@ -78,14 +67,8 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     } catch (_) {
       _permissionStatusLoadFailed = true;
     }
-    final health = await ScheduleUpdateWorker.loadHealthSnapshot();
     await _refreshReminderStatus();
     if (!mounted) return;
-    final serviceUrl = _manager.noticeApiBaseUrl;
-    _serviceController.text =
-        serviceUrl == ScheduleSettingsManager.officialNoticeApiBaseUrl
-        ? ''
-        : serviceUrl;
     setState(() {
       _remindersEnabled = _manager.remindersEnabled;
       _reminderMinutes = _manager.defaultReminderMinutes;
@@ -93,8 +76,6 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
       _courseAutoMode = _manager.courseAutoMode;
       _permissionStatus = permissionStatus;
       _permissionStatusLoadFailed = permissionStatus == null;
-      _pollingEnabled = _manager.backgroundPollingEnabled;
-      _health = health;
       _loading = false;
     });
   }
@@ -525,89 +506,6 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     }
   }
 
-  Future<bool> _prepareBackgroundPolling() async {
-    if (!await showNoticeEnhancementConsentDialog(context, isIOS: _isIOS)) {
-      return false;
-    }
-    if (!await LocalNotifications.ensurePermission()) {
-      _showMessage('未授予系统通知权限，无法及时接收调课变更提醒');
-      return false;
-    }
-    if (!mounted) return false;
-    if (_isIOS) return true;
-    return showBackgroundPollingSetupDialog(context);
-  }
-
-  Future<void> _togglePolling(bool value) async {
-    if (_working) return;
-    setState(() => _working = true);
-    try {
-      if (value) {
-        final prepared = await _prepareBackgroundPolling();
-        if (!prepared || !mounted) return;
-        await ScheduleSettingsManager.markNoticePrivacyConsentAccepted();
-      }
-      await ScheduleUpdateWorker.markEnabledAtIfNeeded(enabled: value);
-      await _manager.save(
-        showWeekend: _manager.showWeekend,
-        timeInfoEnabled: _manager.timeInfoEnabled,
-        backgroundPollingEnabled: value,
-        noticeApiBaseUrl: _manager.noticeApiBaseUrl,
-      );
-      await ScheduleUpdateWorker.syncFromPreferences();
-      final health = await ScheduleUpdateWorker.loadHealthSnapshot();
-      if (!mounted) return;
-      setState(() {
-        _pollingEnabled = value;
-        _health = health;
-      });
-    } finally {
-      if (mounted) setState(() => _working = false);
-    }
-  }
-
-  String? _validateServiceUrl(String value) {
-    if (value.trim().isEmpty) return null;
-    return ScheduleSettingsManager.isValidNoticeApiBaseUrl(value)
-        ? null
-        : '请输入不含路径的 HTTPS 服务地址';
-  }
-
-  Future<void> _testAvailability() async {
-    final value = _serviceController.text.trim();
-    final error = _validateServiceUrl(value);
-    if (error != null) {
-      setState(() => _availabilityMessage = error);
-      return;
-    }
-    setState(() {
-      _testingAvailability = true;
-      _availabilityMessage = '正在调用调课服务…';
-    });
-    NoticeApiAvailabilityResult result;
-    try {
-      final encryptedPassword =
-          ((await CredentialStore().readEncryptedPassword()) ?? '').trim();
-      result = await NoticeApi().testAvailability(
-        baseUrl: value,
-        username: widget.scope.userId,
-        encryptedPassword: encryptedPassword,
-        yearTerm: widget.scope.yearTerm,
-      );
-    } catch (_) {
-      result = const NoticeApiAvailabilityResult(
-        success: false,
-        elapsedMs: 0,
-        message: '读取登录凭据失败，请重新登录后再检查',
-      );
-    }
-    if (!mounted) return;
-    setState(() {
-      _testingAvailability = false;
-      _availabilityMessage = '${result.message}（${result.elapsedMs}ms）';
-    });
-  }
-
   Widget _permissionTile({
     required IconData icon,
     required String title,
@@ -669,7 +567,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
       readFailed: _permissionStatusLoadFailed || _reminderStatusLoadFailed,
       isIOS: _isIOS,
     );
-    final needsPermissions = _remindersEnabled || _pollingEnabled;
+    final needsPermissions = _remindersEnabled;
     String time(DateTime value) =>
         '${value.month}月${value.day}日 ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
     return Card(
@@ -940,61 +838,18 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
                   _systemSettingsCard(),
                   const SizedBox(height: 24),
                 ],
-                Text('调课通知', style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 8),
                 Card(
                   elevation: 0,
-                  child: Column(
-                    children: [
-                      SwitchListTile(
-                        title: const Text('调课通知增强'),
-                        subtitle: Text(
-                          _isIOS
-                              ? (_pollingEnabled
-                                    ? '启动、返回前台和手动同步时检查调课通知'
-                                    : '关闭时不查询调课通知')
-                              : !_pollingEnabled
-                              ? '关闭时不查询调课通知'
-                              : _health == null
-                              ? '后台检查调课通知'
-                              : '${_health!.title} · ${_health!.detail}',
-                        ),
-                        value: _pollingEnabled,
-                        onChanged: _working ? null : _togglePolling,
-                      ),
-                      SettingsSectionTile(
-                        icon: Icons.dns_outlined,
-                        title: '教务查询服务',
-                        subtitle: '用于考试安排与调课通知',
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const QueryServiceSettingsPage(),
-                            ),
-                          );
-                          if (mounted) await _load();
-                        },
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            OutlinedButton(
-                              onPressed:
-                                  !_pollingEnabled || _testingAvailability
-                                  ? null
-                                  : _testAvailability,
-                              child: Text(
-                                _testingAvailability ? '检查中…' : '检查调课服务可用性',
-                              ),
-                            ),
-                            if (_availabilityMessage.isNotEmpty)
-                              Text(_availabilityMessage),
-                          ],
-                        ),
-                      ),
-                    ],
+                  child: SettingsSectionTile(
+                    icon: Icons.dns_outlined,
+                    title: '教务查询服务',
+                    subtitle: '管理调课通知增强与考试安排',
+                    onTap: () => openAppSettings(
+                      context,
+                      section: AppSettingsSection.queryService,
+                      userId: widget.scope.userId,
+                      yearTerm: widget.scope.yearTerm,
+                    ),
                   ),
                 ),
               ],

@@ -5,8 +5,7 @@ import 'package:cqut_helper/pages/Mine/ClearCache.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'notification_settings_page.dart';
-import 'settings_schedule_scope.dart';
+import 'app_settings_page.dart';
 import 'sync_diagnostics_service.dart';
 
 class SyncDiagnosticsPage extends StatefulWidget {
@@ -122,17 +121,11 @@ class _SyncDiagnosticsPageState extends State<SyncDiagnosticsPage>
     }
   }
 
-  Future<void> _openNotifications() async {
+  Future<void> _openSettings(AppSettingsSection section) async {
     if (_working || _reading) return;
     setState(() => _working = true);
     try {
-      final scope = await SettingsScheduleScope.resolve();
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => NotificationSettingsPage(scope: scope),
-        ),
-      );
+      await openAppSettings(context, section: section);
     } finally {
       if (mounted) {
         await _load();
@@ -525,7 +518,11 @@ class _SyncDiagnosticsPageState extends State<SyncDiagnosticsPage>
                       spacing: 8,
                       children: [
                         TextButton(
-                          onPressed: _busy ? null : _openNotifications,
+                          onPressed: _busy
+                              ? null
+                              : () => _openSettings(
+                                  AppSettingsSection.notifications,
+                                ),
                           child: const Text('通知设置'),
                         ),
                         if (data.remindersEnabled == true &&
@@ -609,8 +606,9 @@ class _SyncDiagnosticsPageState extends State<SyncDiagnosticsPage>
                       title: '打开应用时检查',
                       detail: '启动、返回前台和手动同步时查询调课通知，并更新受影响周。',
                       condition: DiagnosticCondition.normal,
-                      action: '通知设置',
-                      onAction: _openNotifications,
+                      action: '教务查询服务',
+                      onAction: () =>
+                          _openSettings(AppSettingsSection.queryService),
                     ),
                   ]),
                 ],
@@ -633,7 +631,8 @@ class _SyncDiagnosticsPageState extends State<SyncDiagnosticsPage>
                           : null,
                       onAction: backgroundNeedsRetry
                           ? _load
-                          : _openNotifications,
+                          : () =>
+                                _openSettings(AppSettingsSection.queryService),
                     ),
                     if (data.notifications == false)
                       _status(

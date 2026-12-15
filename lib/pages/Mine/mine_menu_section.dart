@@ -41,7 +41,7 @@ class MineMenuSection extends StatelessWidget {
               MineMenuItem(
                 icon: Icons.settings_outlined,
                 title: '设置',
-                subtitle: '课表、提醒、外观与存储',
+                subtitle: '教务查询、课表、提醒与外观',
                 onTap: () => openAppSettings(context),
               ),
             ],

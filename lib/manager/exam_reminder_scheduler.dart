@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// reminders ([ScheduleSettingsManager.remindersEnabledKey]).
 class ExamReminderScheduler {
   static const String _scheduledIdsKey = 'exam_reminder_scheduled_ids_v1';
+  static Future<void>? _operations;
 
   // Exam reminder IDs are offset from course reminder IDs to avoid collisions.
   // Course reminders use hash-based IDs; we reserve the top of the int32 range.
@@ -37,15 +38,17 @@ class ExamReminderScheduler {
     String userId, {
     List<ExamRecord>? exams,
     Future<SharedPreferences> Function()? prefsProvider,
-  }) async {
+  }) => _enqueue(() async {
     final getPrefs = prefsProvider ?? SharedPreferences.getInstance;
     final prefs = await getPrefs();
-    final enabled =
-        prefs.getBool(ScheduleSettingsManager.remindersEnabledKey) ?? false;
-    if (!enabled) {
+    await prefs.reload();
+    if (!ScheduleSettingsManager.isExamQueryEnabledIn(prefs) ||
+        !(prefs.getBool(ScheduleSettingsManager.remindersEnabledKey) ??
+            false)) {
       await _cancelPrevious(prefs);
       return;
     }
+    if ((prefs.getString('account') ?? '').trim() != userId) return;
     if (!LocalNotifications.isSupported) {
       await _cancelPrevious(prefs);
       return;
@@ -109,32 +112,61 @@ class ExamReminderScheduler {
       }
     }
 
+    await prefs.reload();
+    if (!ScheduleSettingsManager.isExamQueryEnabledIn(prefs) ||
+        (prefs.getString('account') ?? '').trim() != userId) {
+      await LocalNotifications.cancelIds(newIds);
+      return;
+    }
     await prefs.setString(_scheduledIdsKey, jsonEncode(newIds));
     AppLogger.I.info(
       'ExamReminderScheduler',
       'exam reminders rescheduled',
       fields: {'scheduled': newIds.length, 'upcoming': upcoming.length},
     );
-  }
+  });
 
   /// Cancels all previously scheduled exam reminders.
   static Future<void> cancelAll({
     Future<SharedPreferences> Function()? prefsProvider,
-  }) async {
+  }) => _enqueue(() async {
     final prefs = await (prefsProvider ?? SharedPreferences.getInstance)();
+    await prefs.reload();
     await _cancelPrevious(prefs);
+  });
+
+  static Future<void> cancelIfQueryDisabled() => _enqueue(() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (!ScheduleSettingsManager.isExamQueryEnabledIn(prefs)) {
+      await _cancelPrevious(prefs);
+    }
+  });
+
+  static Future<void> _enqueue(Future<void> Function() operation) {
+    final pending = _operations;
+    final result = () async {
+      await pending;
+      await operation();
+    }();
+    final barrier = result.catchError((Object _) {});
+    _operations = barrier;
+    return result.whenComplete(() {
+      if (identical(_operations, barrier)) _operations = null;
+    });
   }
 
   static Future<void> _cancelPrevious(SharedPreferences prefs) async {
     final raw = prefs.getString(_scheduledIdsKey);
     if (raw != null && raw.isNotEmpty) {
+      List<int> ids = const [];
       try {
         final decoded = jsonDecode(raw);
-        if (decoded is List) {
-          final ids = decoded.whereType<int>().toList();
-          if (ids.isNotEmpty) await LocalNotifications.cancelIds(ids);
-        }
-      } catch (_) {}
+        if (decoded is List) ids = decoded.whereType<int>().toList();
+      } on FormatException {
+        // Discard malformed stored IDs when rebuilding reminders.
+      }
+      if (ids.isNotEmpty) await LocalNotifications.cancelIds(ids);
       await prefs.remove(_scheduledIdsKey);
     }
   }

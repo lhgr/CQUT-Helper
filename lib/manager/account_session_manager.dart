@@ -45,8 +45,8 @@ class AccountSessionManager {
     // Stop future work before removing cached account data. Clearing consent
     // prevents a different account from inheriting background credential use.
     await runCleanupStep(
-      'disable_notice_enhancement',
-      ScheduleSettingsManager.disableNoticeEnhancementForLogout,
+      'clear_query_service_authorization',
+      ScheduleSettingsManager.clearQueryServiceAuthorization,
     );
     await runCleanupStep(
       'cancel_course_reminders',
