@@ -28,6 +28,9 @@ void main() {
       if (!scenario.enabled) {
         expect(find.textContaining('未查询调课通知'), findsOneWidget);
         expect(find.textContaining('本机记录与同步变更'), findsOneWidget);
+        await tester.tap(find.text('教务查询服务'));
+        await tester.pumpAndSettle();
+        expect(find.text('调课通知增强'), findsOneWidget);
       }
     });
   }

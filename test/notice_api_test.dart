@@ -2,6 +2,7 @@ import 'package:cqut_helper/api/notice/notice_api.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   test('availability check calls notice service and parses notices', () async {
@@ -236,7 +237,7 @@ void main() {
     );
 
     expect(result.success, isFalse);
-    expect(result.message, '调课通知增强未开启，未访问调课服务');
+    expect(result.message, '请先开启调课通知增强并保存服务地址');
     expect(requestClientCreated, isFalse);
   });
 
@@ -259,6 +260,66 @@ void main() {
       throwsA(isA<NoticeApiForbiddenException>()),
     );
     expect(requestClientCreated, isFalse);
+  });
+
+  test('可用性检查只将凭据提交到当前获准的调课服务', () async {
+    const baseUrl = 'https://query.example.com';
+    SharedPreferences.setMockInitialValues({
+      'schedule_notice_api_base_url': baseUrl,
+      ScheduleSettingsManager.backgroundPollingEnabledKey: true,
+      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
+          ScheduleSettingsManager.currentNoticePrivacyConsentVersion - 1,
+    });
+    final deliveredTo = <String>[];
+    final api = NoticeApi(
+      dioFactory: (baseUrl) {
+        final dio = Dio(BaseOptions(baseUrl: baseUrl));
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              expect(
+                options.data,
+                containsPair('encrypted_password', 'secret'),
+              );
+              deliveredTo.add(options.uri.host);
+              handler.resolve(
+                Response<Map<String, dynamic>>(
+                  requestOptions: options,
+                  data: {
+                    'success': true,
+                    'data': {
+                      'term_schedule_notices_complete': true,
+                      'term_schedule_notices': [],
+                    },
+                  },
+                ),
+              );
+            },
+          ),
+        );
+        return dio;
+      },
+    );
+    Future<NoticeApiAvailabilityResult> check(String address) =>
+        api.testAvailability(
+          baseUrl: address,
+          username: 'student',
+          encryptedPassword: 'secret',
+          yearTerm: '2026-2027-1',
+        );
+
+    expect((await check(baseUrl)).success, isFalse);
+    await ScheduleSettingsManager.saveQueryServiceSettings(
+      baseUrl: baseUrl,
+      consented: true,
+      noticeEnabled: true,
+      examsEnabled: false,
+    );
+    expect((await check('https://another.example.com')).success, isFalse);
+    expect((await check('$baseUrl/')).success, isTrue);
+    await ScheduleSettingsManager.clearQueryServiceAuthorization();
+    expect((await check(baseUrl)).success, isFalse);
+    expect(deliveredTo, ['query.example.com']);
   });
 
   test('custom notice service never falls back to the official service', () {

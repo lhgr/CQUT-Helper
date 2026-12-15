@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cqut_helper/manager/schedule_refresh_state.dart';
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cqut_helper/model/exam_model.dart';
 
@@ -10,6 +11,7 @@ class WidgetSnapshot {
 
   static Future<String> encode({String? themeMode}) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final userId = (prefs.getString('account') ?? '').trim();
     final term = userId.isEmpty ? '' : _pin(prefs, 'term', userId);
     final week = userId.isEmpty
@@ -47,8 +49,11 @@ class WidgetSnapshot {
             prefs.getString('schedule_course_color_map_v1_$userId|$term'),
           );
     final mode = themeMode ?? prefs.getString('theme_mode');
+    final examQueryEnabled =
+        userId.isNotEmpty &&
+        ScheduleSettingsManager.isExamQueryEnabledIn(prefs);
     ExamSnapshot? examSnapshot;
-    if (userId.isNotEmpty) {
+    if (examQueryEnabled) {
       try {
         final raw = _decodeMap(prefs.getString('exam_cache_v1_$userId'));
         if (raw != null) examSnapshot = ExamSnapshot.fromJson(raw);
@@ -62,9 +67,13 @@ class WidgetSnapshot {
         for (final exam in examSnapshot?.exams ?? const <ExamRecord>[])
           if (exam.hasValidTime) exam.toJson(),
       ],
-      'examRefresh': {
-        'state': examSnapshot == null ? 'needs_sync' : 'normal',
-        'lastSuccessfulAt': examSnapshot?.fetchedAt.millisecondsSinceEpoch,
+      if (examQueryEnabled) ...{
+        'examConsentVersion':
+            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
+        'examRefresh': {
+          'state': examSnapshot == null ? 'needs_sync' : 'normal',
+          'lastSuccessfulAt': examSnapshot?.fetchedAt.millisecondsSinceEpoch,
+        },
       },
       'yearTerm': term,
       'pinnedWeek': ?week,

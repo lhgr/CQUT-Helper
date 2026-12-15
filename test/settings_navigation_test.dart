@@ -6,6 +6,7 @@ import 'package:cqut_helper/manager/theme_manager.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_background.dart';
 import 'package:cqut_helper/pages/Settings/app_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/appearance_startup_settings_page.dart';
+import 'package:cqut_helper/pages/Settings/query_service_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/schedule_courses_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/schedule_layout_preview.dart';
 import 'package:cqut_helper/pages/Settings/settings_schedule_scope.dart';
@@ -90,6 +91,32 @@ void main() {
 
     expect(find.byType(SyncDiagnosticsPage), findsOneWidget);
     expect(find.text('同步与修复'), findsOneWidget);
+  });
+
+  testWidgets('设置和课表设置进入同一教务查询页面', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: AppSettingsPage(
+          initialScope: SettingsScheduleScope(userId: '', yearTerm: ''),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final queryEntry = find.text('教务查询服务');
+    expect(queryEntry, findsOneWidget);
+    await tester.tap(queryEntry);
+    await tester.pumpAndSettle();
+    expect(find.byType(QueryServiceSettingsPage), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('课表与课程'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(queryEntry.hitTestable(), 260);
+    await tester.tap(queryEntry);
+    await tester.pumpAndSettle();
+    expect(find.byType(QueryServiceSettingsPage), findsOneWidget);
   });
 
   testWidgets('布局子页预览固定在顶部且无背景时隐藏背景调节项', (tester) async {

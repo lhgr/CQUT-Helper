@@ -12,8 +12,13 @@ struct WidgetSnapshot: Decodable {
   let courseColorMap: [String: Int]
   let themeMode: String
   let refresh: Refresh
-  let exams: [Exam]?
-  let examRefresh: Refresh?
+  private let exams: [Exam]?
+  private let examRefresh: Refresh?
+  private let examConsentVersion: Int?
+
+  // Matches ScheduleSettingsManager.currentNoticePrivacyConsentVersion.
+  private var hasExamConsent: Bool { examConsentVersion == 3 }
+  var enabledExams: [Exam] { hasExamConsent ? exams ?? [] : [] }
 
   struct Exam: Decodable {
     let key: String
@@ -147,7 +152,7 @@ struct WidgetSnapshot: Decodable {
     let courses = events.map(course).filter { !today || ($0.startMinute.map { minute < $0 } ?? true) }
     let dayStart = WidgetClock.calendar.startOfDay(for: date)
     let dayEnd = WidgetClock.calendar.date(byAdding: .day, value: 1, to: dayStart)!
-    let examItems: [WidgetCourse] = (exams ?? []).compactMap { exam in
+    let examItems: [WidgetCourse] = enabledExams.compactMap { exam in
       guard let start = exam.start, let end = exam.end, end > start, end > now,
         start < dayEnd, end > dayStart else { return nil }
       let ongoing = start <= now && now < end
@@ -173,7 +178,7 @@ struct WidgetSnapshot: Decodable {
     }
     switch refresh.state {
     case "credential_invalid":
-      let hasExams = (exams ?? []).contains { exam in
+      let hasExams = enabledExams.contains { exam in
         guard let start = exam.start, let end = exam.end else { return false }
         return end > start && end > now
       }
@@ -192,7 +197,9 @@ struct WidgetSnapshot: Decodable {
     if let at = refresh.lastSuccessfulAt,
       now.timeIntervalSince1970 * 1000 - at >= Double(WidgetOptions.normalizeDays(suggestionDays)) * 86400000
     { return .init(state: "stale", text: "课表可能已过期") }
-    if examRefresh?.state == "needs_sync" { return .init(state: "needs_sync", text: "考试尚未同步，请打开应用") }
+    if hasExamConsent && examRefresh?.state == "needs_sync" {
+      return .init(state: "needs_sync", text: "考试尚未同步，请打开应用")
+    }
     return .init(state: "normal", text: "")
   }
 
@@ -320,7 +327,7 @@ enum WidgetClock {
   static func timelineDates(snapshot: WidgetSnapshot?, now: Date, suggestionDays: Int) -> [Date] {
     let end = now.addingTimeInterval(48 * 3600)
     var dates: Set<Date> = [now, end]
-    for exam in snapshot?.exams ?? [] {
+    for exam in snapshot?.enabledExams ?? [] {
       for boundary in [exam.start, exam.end].compactMap({ $0 }) where boundary > now && boundary <= end {
         dates.insert(boundary)
       }

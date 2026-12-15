@@ -117,7 +117,7 @@ loadScheduleUpdateWorkerHealthSnapshot({DateTime? now}) async {
     return ScheduleBackgroundPollHealthSnapshot(
       status: ScheduleBackgroundPollHealthStatus.failed,
       title: '后台定时轮询后续任务注册失败',
-      detail: '本次检查已完成，但后续后台任务未成功注册，请重新保存设置后再观察运行状态。',
+      detail: '本次检查已完成，后续后台任务未成功注册。请在“同步与修复”中重新设置后台任务。',
       enabledAt: stored.enabledAt,
       lastRunAt: lastRunAt,
       lastSuccessAt: successAt,
@@ -166,7 +166,7 @@ loadScheduleUpdateWorkerHealthSnapshot({DateTime? now}) async {
     return ScheduleBackgroundPollHealthSnapshot(
       status: ScheduleBackgroundPollHealthStatus.failed,
       title: '后台定时轮询尚未完成注册',
-      detail: '后台任务尚未成功注册，请重新保存设置后再观察运行状态。',
+      detail: '后台任务尚未成功注册，请在“同步与修复”中重新设置后台任务。',
       enabledAt: stored.enabledAt,
       lastRunAt: lastRunAt,
       lastSuccessAt: successAt,

@@ -1,6 +1,7 @@
 import 'package:cqut_helper/api/auth/auth_api.dart';
 import 'package:cqut_helper/manager/credential_store.dart';
 import 'package:cqut_helper/manager/onboarding_manager.dart';
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/pages/Login/ForgetPassword.dart';
 import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
@@ -101,6 +102,10 @@ class _LoginPageState extends State<LoginPage> {
         }
 
         final prefs = await SharedPreferences.getInstance();
+        final previousAccount = (prefs.getString('account') ?? '').trim();
+        if (previousAccount.isNotEmpty && previousAccount != account) {
+          await ScheduleSettingsManager.clearQueryServiceAuthorization();
+        }
         await prefs.setString('account', account);
         await WidgetUpdater.updateTodayWidget(trigger: 'login');
         await prefs.setInt(

@@ -5,7 +5,8 @@ final class WidgetSnapshotTests: XCTestCase {
   private func snapshot(state: String = "normal", user: String = "student",
     lastSuccessfulAt: Double? = nil, kind: String = "normal",
     events: [[String: Any]] = [], clocks: [[String: Any]] = [], schema: Int = 1,
-    generatedAt: Double? = nil, label: String = "", exams: [[String: Any]] = [], projectionPresent: Bool = true
+    generatedAt: Double? = nil, label: String = "", exams: [[String: Any]] = [], projectionPresent: Bool = true,
+    examConsentVersion: Int? = 3, examRefreshState: String = "normal"
   ) throws -> WidgetSnapshot {
     var json: [String: Any] = [
       "schemaVersion": schema,
@@ -16,10 +17,11 @@ final class WidgetSnapshotTests: XCTestCase {
         ["date": "2026-11-05", "kind": kind, "label": label, "events": events]
       ]],
       "sessionClocks": clocks, "courseColorMap": ["高等数学": 7], "themeMode": "system",
-      "exams": exams, "examRefresh": ["state": "normal", "lastSuccessfulAt": NSNull()],
+      "exams": exams, "examRefresh": ["state": examRefreshState, "lastSuccessfulAt": NSNull()],
       "refresh": ["state": state, "lastSuccessfulAt": lastSuccessfulAt.map { $0 as Any } ?? NSNull(),
         "failure": NSNull()]
     ]
+    if let examConsentVersion { json["examConsentVersion"] = examConsentVersion }
     if !projectionPresent { json.removeValue(forKey: "calendarProjection") }
     return try WidgetSnapshot.decode(JSONSerialization.data(withJSONObject: json))
   }
@@ -72,6 +74,19 @@ final class WidgetSnapshotTests: XCTestCase {
     XCTAssertEqual(navigation.arguments()["itemKind"] as? String, "exam")
     XCTAssertEqual(navigation.arguments()["examKey"] as? String, "exam-key")
     XCTAssertNil(navigation.arguments()["eventId"])
+  }
+
+  func testOldSnapshotsHideExamRowsAndSyncStatusButKeepCourses() throws {
+    let date = WidgetClock.parseDate("2026-11-05")!
+    let exam: [String: Any] = ["key": "exam-key", "course_name": "考试科目", "time_text": "考试时间",
+      "campus": "校区", "building": "楼栋", "room": "101",
+      "start_at": "2026-11-05T09:00:00+08:00", "end_at": "2026-11-05T11:00:00+08:00"]
+    let data = try snapshot(events: [["eventName": "课程", "sessionStart": "1", "sessionLast": "1"]],
+      exams: [exam], examConsentVersion: nil, examRefreshState: "needs_sync")
+    XCTAssertEqual(data.courses(on: date, now: date).count, 1)
+    XCTAssertEqual(data.presentation(now: date, suggestionDays: 3).state, "normal")
+    XCTAssertFalse(WidgetClock.timelineDates(snapshot: data, now: date, suggestionDays: 3)
+      .contains(date.addingTimeInterval(9 * 3600)))
   }
 
   func testStartedFilteringClockFallbackAndFinalColorPrecedence() throws {

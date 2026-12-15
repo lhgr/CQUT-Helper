@@ -327,9 +327,12 @@ void main() {
     expect(find.text('精确闹钟'), findsNothing);
     expect(find.text('电池优化'), findsNothing);
     expect(find.text('自启动设置'), findsNothing);
-    await tester.scrollUntilVisible(find.text('调课通知增强'), 300);
-    expect(find.text('调课通知增强'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('教务查询服务').hitTestable(), 300);
+    expect(find.text('调课通知增强'), findsNothing);
     expect(find.text('教务查询服务'), findsOneWidget);
+    await tester.tap(find.text('教务查询服务'));
+    await tester.pumpAndSettle();
+    expect(find.text('调课通知增强'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('返回应用时刷新系统权限状态', (tester) async {

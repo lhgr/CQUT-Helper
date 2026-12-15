@@ -4,8 +4,10 @@ import 'dart:convert';
 import 'package:cqut_helper/api/exam/exam_api.dart';
 import 'package:cqut_helper/manager/credential_store.dart';
 import 'package:cqut_helper/manager/exam_repository.dart';
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/model/exam_model.dart';
 import 'package:cqut_helper/utils/widget_snapshot.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -20,14 +22,17 @@ class _Secrets implements SecureSecretStore {
 
 class _Api extends ExamApi {
   final requests = <Completer<ExamSnapshot>>[];
+  final cancelTokens = <CancelToken?>[];
   final users = <String>[];
   @override
   Future<ExamSnapshot> fetch({
     required String baseUrl,
     required String username,
     required String encryptedPassword,
+    CancelToken? cancelToken,
   }) {
     users.add(username);
+    cancelTokens.add(cancelToken);
     final request = Completer<ExamSnapshot>();
     requests.add(request);
     return request.future;
@@ -43,6 +48,7 @@ class _SharedResultApi extends ExamApi {
     required String baseUrl,
     required String username,
     required String encryptedPassword,
+    CancelToken? cancelToken,
   }) {
     calls++;
     return running.future;
@@ -75,7 +81,13 @@ Future<void> _waitRequests(_Api api, int count) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUp(() => SharedPreferences.setMockInitialValues({'account': 'student'}));
+  const enabledPrefs = <String, Object>{
+    'account': 'student',
+    ScheduleSettingsManager.noticePrivacyConsentVersionKey:
+        ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
+    ScheduleSettingsManager.examQueryEnabledKey: true,
+  };
+  setUp(() => SharedPreferences.setMockInitialValues(enabledPrefs));
 
   ExamRepository repository(
     _Api api, {
@@ -85,6 +97,72 @@ void main() {
     credentialStore: CredentialStore(secureStore: _Secrets()),
     updateWidgets: updateWidgets ?? () async {},
   );
+
+  test(
+    'older privacy consent blocks examination network and cached display',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      final key = ExamRepository.cacheKey('student');
+      final cached = jsonEncode(_snapshot('cached').toJson());
+      await prefs.setString(key, cached);
+      await prefs.setInt(
+        ScheduleSettingsManager.noticePrivacyConsentVersionKey,
+        ScheduleSettingsManager.currentNoticePrivacyConsentVersion - 1,
+      );
+      final api = _Api();
+      final repo = repository(api);
+
+      expect(await repo.load(), isNull);
+      expect(await repo.refresh(force: true), isNull);
+      expect(api.requests, isEmpty);
+      expect(repo.exams, isEmpty);
+      expect(prefs.getString(key), cached);
+      final widget = jsonDecode(await WidgetSnapshot.encode()) as Map;
+      expect(widget['exams'], isEmpty);
+      expect(widget['examConsentVersion'], isNull);
+      expect(widget['examRefresh'], isNull);
+    },
+  );
+
+  test('disabling exams drops a late response and preserves the last cached schedule', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = ExamRepository.cacheKey('student');
+    final cached = jsonEncode(_snapshot('cached').toJson());
+    await prefs.setString(key, cached);
+    await prefs.setString('exam_reminder_scheduled_ids_v1', '[100]');
+    await prefs.setString('schedule_course_reminder_ids_v1', '[200]');
+    final api = _Api();
+    final widgetSnapshots = <Map>[];
+    final repo = repository(
+      api,
+      updateWidgets: () async {
+        widgetSnapshots.add(jsonDecode(await WidgetSnapshot.encode()) as Map);
+      },
+    );
+    final request = repo.refresh(force: true);
+    await _waitRequests(api, 1);
+    expect(repo.exams.single.key, 'cached');
+
+    await prefs.setBool(ScheduleSettingsManager.examQueryEnabledKey, false);
+    await repo.onQuerySettingsChanged();
+    expect(api.cancelTokens.single!.isCancelled, isTrue);
+    expect(repo.exams, isEmpty);
+    expect(widgetSnapshots.single['exams'], isEmpty);
+    expect(prefs.getString('exam_reminder_scheduled_ids_v1'), isNull);
+    expect(prefs.getString('schedule_course_reminder_ids_v1'), '[200]');
+    api.requests.single.complete(_snapshot('late'));
+    expect(await request, isNull);
+    expect(prefs.getString(key), cached);
+
+    await prefs.setBool(ScheduleSettingsManager.examQueryEnabledKey, true);
+    await repo.onQuerySettingsChanged();
+    expect(repo.exams.single.key, 'cached');
+    expect(widgetSnapshots.last['exams'], hasLength(1));
+    await _waitRequests(api, 2);
+    api.requests.last.complete(_snapshot('fresh'));
+    await repo.refresh();
+    expect(repo.exams.single.key, 'fresh');
+  });
 
   test('first concurrent refreshes share one request while notice enhancement is disabled', () async {
     final api = _Api();
@@ -264,7 +342,7 @@ void main() {
       await repo.load();
       // Replacing the mock platform store models a background isolate write.
       SharedPreferences.setMockInitialValues({
-        'account': 'student',
+        ...enabledPrefs,
         ExamRepository.cacheKey('student'): jsonEncode(
           _snapshot('background').toJson(),
         ),
@@ -343,6 +421,10 @@ void main() {
     expect(json['calendarProjection'], isNull);
     expect(json['exams'], hasLength(1));
     expect(json['exams'][0]['key'], 'valid');
+    expect(
+      json['examConsentVersion'],
+      ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
+    );
     expect(json['examRefresh']['state'], 'normal');
     await prefs.remove('account');
     final loggedOut = jsonDecode(await WidgetSnapshot.encode()) as Map;

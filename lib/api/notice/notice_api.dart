@@ -42,14 +42,20 @@ class NoticeApi {
   static const int _maxRetryPerDomain = 2;
 
   final Dio Function(String baseUrl) _dioFactory;
-  final Future<bool> Function() _accessEnabled;
+  final Future<bool> Function()? _accessEnabled;
 
   NoticeApi({
     @visibleForTesting Dio Function(String baseUrl)? dioFactory,
-    @visibleForTesting Future<bool> Function()? accessEnabled,
-  }) : _dioFactory = dioFactory ?? _buildDio,
-       _accessEnabled =
-           accessEnabled ?? ScheduleSettingsManager.isNoticeEnhancementEnabled;
+    @visibleForTesting this._accessEnabled,
+  }) : _dioFactory = dioFactory ?? _buildDio;
+
+  Future<bool> _canQuery({String? baseUrl}) async {
+    final accessEnabled = _accessEnabled;
+    if (accessEnabled != null) return accessEnabled();
+    final settings = await ScheduleSettingsManager.loadQueryServiceSettings();
+    return settings.canQueryNotices &&
+        (baseUrl == null || baseUrl == settings.baseUrl);
+  }
 
   @visibleForTesting
   static List<String> serviceCandidates(String selectedBaseUrl) {
@@ -103,17 +109,18 @@ class NoticeApi {
     bool headless = true,
   }) async {
     final stopwatch = Stopwatch()..start();
-    if (!await _accessEnabled()) {
+    final normalizedBaseUrl = ScheduleSettingsManager.normalizeNoticeApiBaseUrl(
+      baseUrl,
+    );
+    if (!ScheduleSettingsManager.isValidNoticeApiBaseUrl(baseUrl) ||
+        !await _canQuery(baseUrl: normalizedBaseUrl)) {
       stopwatch.stop();
       return NoticeApiAvailabilityResult(
         success: false,
         elapsedMs: stopwatch.elapsedMilliseconds,
-        message: '调课通知增强未开启，未访问调课服务',
+        message: '请先开启调课通知增强并保存服务地址',
       );
     }
-    final normalizedBaseUrl = ScheduleSettingsManager.normalizeNoticeApiBaseUrl(
-      baseUrl,
-    );
     if (username.trim().isEmpty || encryptedPassword.trim().isEmpty) {
       stopwatch.stop();
       return NoticeApiAvailabilityResult(
@@ -209,7 +216,7 @@ class NoticeApi {
     int? attempt,
     int? maxAttempts,
   }) async {
-    if (!await _accessEnabled()) {
+    if (!await _canQuery(baseUrl: baseUrl)) {
       throw NoticeApiForbiddenException('调课通知增强未开启，禁止访问调课服务');
     }
     final normalizedYearTerm = yearTerm.trim();
@@ -302,7 +309,7 @@ class NoticeApi {
     String env = 'prod',
     bool headless = true,
   }) async {
-    if (!await _accessEnabled()) {
+    if (!await _canQuery()) {
       throw NoticeApiForbiddenException('调课通知增强未开启，禁止访问调课服务');
     }
     final normalizedYearTerm = yearTerm.trim();

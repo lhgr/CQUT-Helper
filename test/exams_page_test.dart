@@ -2,14 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cqut_helper/manager/exam_repository.dart';
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/model/exam_model.dart';
 import 'package:cqut_helper/pages/Mine/mine_menu_section.dart';
 import 'package:cqut_helper/pages/Exams/exams_page.dart';
+import 'package:cqut_helper/pages/Settings/query_service_settings_page.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Repository extends ExamRepository {
+  @override
+  bool enabled = true;
   int refreshCalls = 0;
   ExamSnapshot? data;
   Completer<ExamSnapshot?>? pending;
@@ -27,6 +31,21 @@ class _Repository extends ExamRepository {
 }
 
 void main() {
+  testWidgets('exams stay disabled and guide users to query settings', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'account': 'student'});
+    final repo = _Repository()..enabled = false;
+    await tester.pumpWidget(MaterialApp(home: ExamsPage(repository: repo)));
+    await tester.pumpAndSettle();
+
+    expect(repo.refreshCalls, 0);
+    expect(find.text('暂无考试安排'), findsNothing);
+    await tester.tap(find.text('前往教务查询服务'));
+    await tester.pumpAndSettle();
+    expect(find.byType(QueryServiceSettingsPage), findsOneWidget);
+  });
+
   testWidgets('first query stays loading until the refresh completes', (
     tester,
   ) async {
@@ -134,6 +153,9 @@ void main() {
       );
       SharedPreferences.setMockInitialValues({
         'account': 'student',
+        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
+            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
+        ScheduleSettingsManager.examQueryEnabledKey: true,
         ExamRepository.cacheKey('student'): jsonEncode(snapshot.toJson()),
       });
       ExamRepository.instance.invalidate();

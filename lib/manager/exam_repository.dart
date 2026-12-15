@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cqut_helper/api/exam/exam_api.dart';
@@ -9,6 +10,7 @@ import 'package:cqut_helper/utils/keyed_snapshot_diff.dart';
 import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -51,9 +53,12 @@ class ExamRepository extends ChangeNotifier {
   _rescheduleExams;
   String? _account;
   int _generation = 0;
+  CancelToken? _cancelToken;
   Future<ExamSnapshot?>? _pending;
   ExamSnapshot? _snapshot;
   Object? _error;
+  bool _enabled = false;
+  bool get enabled => _enabled;
   bool get refreshing => _pending != null;
   ExamSnapshot? get snapshot => _snapshot;
   List<ExamRecord> get exams => _snapshot?.exams ?? const [];
@@ -64,15 +69,18 @@ class ExamRepository extends ChangeNotifier {
   Future<ExamSnapshot?> load() async {
     final prefs = await _prefsProvider();
     await prefs.reload();
+    return _loadFromPrefs(prefs);
+  }
+
+  ExamSnapshot? _loadFromPrefs(SharedPreferences prefs) {
     final account = (prefs.getString('account') ?? '').trim();
-    if (_account != account) {
-      _generation++;
+    final enabled = ScheduleSettingsManager.isExamQueryEnabledIn(prefs);
+    if (_account != account || _enabled != enabled) {
+      _reset();
       _account = account;
-      _snapshot = null;
-      _error = null;
-      _pending = null;
+      _enabled = enabled;
     }
-    if (account.isEmpty) {
+    if (!enabled || account.isEmpty) {
       notifyListeners();
       return null;
     }
@@ -99,13 +107,14 @@ class ExamRepository extends ChangeNotifier {
     final prefs = await _prefsProvider();
     await prefs.reload();
     final account = (prefs.getString('account') ?? '').trim();
-    if (account.isEmpty) {
-      invalidate();
-      return null;
+    if (account.isNotEmpty &&
+        _account == account &&
+        ScheduleSettingsManager.isExamQueryEnabledIn(prefs) &&
+        _pending != null) {
+      return _pending;
     }
-    if (_account == account && _pending != null) return _pending;
-    await load();
-    if (_account != account) return null;
+    _loadFromPrefs(prefs);
+    if (!_enabled || account.isEmpty || _account != account) return null;
     if (_pending != null) return _pending;
     if (!force &&
         _snapshot != null &&
@@ -113,80 +122,84 @@ class ExamRepository extends ChangeNotifier {
       return _snapshot;
     }
     final generation = _generation;
-    final request = _fetch(account, generation);
+    final cancelToken = CancelToken();
+    final request = _fetch(account, generation, cancelToken);
+    _cancelToken = cancelToken;
     _pending = request;
     notifyListeners();
     try {
       return await request;
     } finally {
       if (generation == _generation) {
+        _cancelToken = null;
         _pending = null;
         notifyListeners();
       }
     }
   }
 
-  Future<ExamSnapshot?> _fetch(String account, int generation) async {
+  Future<ExamSnapshot?> _fetch(
+    String account,
+    int generation,
+    CancelToken cancelToken,
+  ) async {
     final previousSnapshot = _snapshot;
     int? requestEpoch;
+    String? requestBaseUrl;
+    bool isCurrent(SharedPreferences prefs) {
+      final settings = ScheduleSettingsManager.queryServiceSettingsIn(prefs);
+      return generation == _generation &&
+          (prefs.getString('account') ?? '').trim() == account &&
+          (requestEpoch == null ||
+              (prefs.getInt(_sessionEpochKey) ?? 0) == requestEpoch) &&
+          settings.canQueryExams &&
+          (requestBaseUrl == null || settings.baseUrl == requestBaseUrl);
+    }
+
+    ExamSnapshot? discard(SharedPreferences prefs) {
+      if (generation == _generation) _loadFromPrefs(prefs);
+      return null;
+    }
+
     try {
       final initialPrefs = await _prefsProvider();
       await initialPrefs.reload();
-      final sessionEpoch = initialPrefs.getInt(_sessionEpochKey) ?? 0;
-      requestEpoch = sessionEpoch;
-      if (generation != _generation ||
-          (initialPrefs.getString('account') ?? '').trim() != account) {
-        return null;
-      }
+      requestEpoch = initialPrefs.getInt(_sessionEpochKey) ?? 0;
+      final baseUrl = ScheduleSettingsManager.queryServiceSettingsIn(
+        initialPrefs,
+      ).baseUrl;
+      requestBaseUrl = baseUrl;
+      if (!isCurrent(initialPrefs)) return discard(initialPrefs);
       final password = await _credentials.readEncryptedPassword();
       if (password == null || password.isEmpty) {
         throw const ExamAuthenticationException();
       }
-      final baseUrl = await ScheduleSettingsManager.loadNoticeApiBaseUrl();
       await initialPrefs.reload();
-      if (generation != _generation ||
-          (initialPrefs.getInt(_sessionEpochKey) ?? 0) != sessionEpoch ||
-          (initialPrefs.getString('account') ?? '').trim() != account) {
-        if (generation == _generation) await load();
-        return null;
-      }
+      if (!isCurrent(initialPrefs)) return discard(initialPrefs);
       final result = await _api.fetch(
         baseUrl: baseUrl,
         username: account,
         encryptedPassword: password,
+        cancelToken: cancelToken,
       );
       final prefs = await _prefsProvider();
       await prefs.reload();
-      if (generation != _generation ||
-          (prefs.getString('account') ?? '').trim() != account ||
-          (prefs.getInt(_sessionEpochKey) ?? 0) != sessionEpoch) {
-        if (generation == _generation) await load();
-        return null;
-      }
+      if (!isCurrent(prefs)) return discard(prefs);
       var persisted = false;
       final write = _cacheWrites.then((_) async {
         await prefs.reload();
-        if (generation != _generation ||
-            (prefs.getInt(_sessionEpochKey) ?? 0) != sessionEpoch ||
-            (prefs.getString('account') ?? '').trim() != account) {
-          return;
-        }
+        if (!isCurrent(prefs)) return;
         await prefs.setString(cacheKey(account), jsonEncode(result.toJson()));
         persisted = true;
       });
       _cacheWrites = write.catchError((Object _) {});
       await write;
-      if (!persisted || generation != _generation) return null;
-      await prefs.reload();
-      if ((prefs.getInt(_sessionEpochKey) ?? 0) != sessionEpoch ||
-          (prefs.getString('account') ?? '').trim() != account) {
-        await load();
-        return null;
-      }
+      if (persisted) await prefs.reload();
+      if (!persisted || !isCurrent(prefs)) return discard(prefs);
       _snapshot = result;
       _error = null;
       notifyListeners();
-      if (previousSnapshot != null) {
+      if (previousSnapshot != null && isCurrent(prefs)) {
         try {
           final message = buildChangeMessage(
             previousSnapshot.exams,
@@ -204,6 +217,8 @@ class ExamRepository extends ChangeNotifier {
           );
         }
       }
+      await prefs.reload();
+      if (!isCurrent(prefs)) return discard(prefs);
       try {
         await _rescheduleExams(account, result.exams);
       } catch (error, stackTrace) {
@@ -228,20 +243,10 @@ class ExamRepository extends ChangeNotifier {
     } catch (error) {
       final prefs = await _prefsProvider();
       await prefs.reload();
-      if (requestEpoch != null &&
-          (prefs.getInt(_sessionEpochKey) ?? 0) != requestEpoch) {
-        if (generation == _generation) await load();
-        return null;
-      }
-      if ((prefs.getString('account') ?? '').trim() != account) {
-        if (generation == _generation) await load();
-        return null;
-      }
-      if (generation == _generation) {
-        _error = error;
-        notifyListeners();
-      }
-      return generation == _generation ? _snapshot : null;
+      if (!isCurrent(prefs)) return discard(prefs);
+      _error = error;
+      notifyListeners();
+      return _snapshot;
     }
   }
 
@@ -286,12 +291,41 @@ class ExamRepository extends ChangeNotifier {
   /// Invalidates in-flight writes before account cache removal.
   void invalidate({String? account}) {
     if (account != null && _account != account.trim()) return;
+    _reset();
+    _account = null;
+    notifyListeners();
+  }
+
+  void _reset() {
     _generation++;
+    _cancelToken?.cancel();
+    _cancelToken = null;
     _pending = null;
     _snapshot = null;
     _error = null;
-    _account = null;
-    notifyListeners();
+  }
+
+  Future<void> onQuerySettingsChanged() async {
+    invalidate();
+    try {
+      await load();
+      final account = _account;
+      await Future.wait([
+        _updateWidgets(),
+        if (_enabled && account != null && account.isNotEmpty)
+          _rescheduleExams(account, exams)
+        else
+          ExamReminderScheduler.cancelIfQueryDisabled(),
+      ]);
+      if (_enabled) unawaited(refresh(force: true));
+    } catch (error, stackTrace) {
+      AppLogger.I.warn(
+        'ExamRepository',
+        'exam settings update failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 
   static Future<void> clearAccountCache(String account) {

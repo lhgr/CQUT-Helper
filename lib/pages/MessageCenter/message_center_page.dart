@@ -94,10 +94,10 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
     );
   }
 
-  Future<void> _openNotificationSettings() async {
+  Future<void> _openQueryServiceSettings() async {
     await openAppSettings(
       context,
-      section: AppSettingsSection.notifications,
+      section: AppSettingsSection.queryService,
       userId: _userId,
     );
     if (mounted) await _load();
@@ -223,8 +223,8 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
                             Align(
                               alignment: Alignment.centerRight,
                               child: TextButton(
-                                onPressed: _openNotificationSettings,
-                                child: const Text('通知设置'),
+                                onPressed: _openQueryServiceSettings,
+                                child: const Text('教务查询服务'),
                               ),
                             ),
                           ],

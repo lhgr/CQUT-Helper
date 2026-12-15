@@ -41,6 +41,35 @@ void main() {
     );
   });
 
+  test('教务查询设置与隐私授权不会导入或导出', () async {
+    final queryPrefs = {
+      ScheduleSettingsManager.backgroundPollingEnabledKey: true,
+      ScheduleSettingsManager.examQueryEnabledKey: true,
+      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
+          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
+      'schedule_notice_api_base_url': 'https://query.example.com',
+    };
+    SharedPreferences.setMockInitialValues(queryPrefs);
+    final source = await SharedPreferences.getInstance();
+    expect(
+      AppBackupService.collectSettingsForTesting(source, 'source'),
+      isEmpty,
+    );
+
+    SharedPreferences.setMockInitialValues({});
+    final target = await SharedPreferences.getInstance();
+    expect(
+      await AppBackupService.restoreSettingsForTesting(
+        prefs: target,
+        settings: queryPrefs,
+        sourceAccount: 'source',
+        account: 'target',
+      ),
+      0,
+    );
+    expect(target.getKeys(), isEmpty);
+  });
+
   test('课表配色与背景不透明度语义版本可完整备份恢复', () async {
     SharedPreferences.setMockInitialValues({
       'account': 'source-account',

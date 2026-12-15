@@ -1,11 +1,10 @@
 import 'dart:convert';
 
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/model/schedule_week_change.dart';
 import 'package:cqut_helper/manager/schedule_message_center_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const String _backgroundPollingEnabledKey =
-    'schedule_background_polling_enabled';
 const String _backgroundPollingEnabledAtKey =
     'schedule_background_poll_enabled_at';
 const String _backgroundPollingLastSuccessAtKey =
@@ -69,7 +68,7 @@ Future<ScheduleUpdateWorkerStoredState>
 loadScheduleUpdateWorkerStoredState() async {
   final prefs = await SharedPreferences.getInstance();
   return ScheduleUpdateWorkerStoredState(
-    enabled: prefs.getBool(_backgroundPollingEnabledKey) ?? false,
+    enabled: ScheduleSettingsManager.isNoticeEnhancementEnabledIn(prefs),
     enabledAt: _parseTime(prefs, _backgroundPollingEnabledAtKey),
     lastSuccessAt: _parseTime(prefs, _backgroundPollingLastSuccessAtKey),
     lastSuccessTrigger: prefs.getString(

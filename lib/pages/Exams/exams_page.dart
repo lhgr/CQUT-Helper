@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cqut_helper/manager/exam_repository.dart';
 import 'package:cqut_helper/model/exam_model.dart';
 import 'package:cqut_helper/pages/Login/Login.dart';
+import 'package:cqut_helper/pages/Settings/app_settings_page.dart';
 import 'package:material_ui/material_ui.dart';
 
 Future<void> showExamDetails(BuildContext context, ExamRecord exam) {
@@ -110,10 +111,11 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
   Future<void> _load() async {
     await _repository.load();
     if (!mounted) return;
-    if (_repository.snapshot != null) {
+    if (!_repository.enabled || _repository.snapshot != null) {
       setState(() => _loading = false);
       _openInitial();
     }
+    if (!_repository.enabled) return;
     await _repository.refresh();
     if (!mounted) return;
     setState(() => _loading = false);
@@ -122,14 +124,20 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
 
   void _openInitial() {
     if (_openedInitial || widget.initialExamKey == null) return;
-    final matches = _repository.exams.where(
-      (exam) => exam.key == widget.initialExamKey,
-    );
-    if (matches.isEmpty) return;
-    _openedInitial = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) showExamDetails(context, matches.first);
+      if (!mounted || _openedInitial || !_repository.enabled) return;
+      for (final exam in _repository.exams) {
+        if (exam.key != widget.initialExamKey) continue;
+        _openedInitial = true;
+        showExamDetails(context, exam);
+        break;
+      }
     });
+  }
+
+  Future<void> _openQueryServiceSettings() async {
+    await openAppSettings(context, section: AppSettingsSection.queryService);
+    if (mounted) _openInitial();
   }
 
   Future<void> _refresh() async {
@@ -146,6 +154,21 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
       listenable: _repository,
       builder: (context, _) {
         if (_loading) return const Center(child: CircularProgressIndicator());
+        if (!_repository.enabled) {
+          return ListView(
+            padding: const EdgeInsets.all(24),
+            children: [
+              const Text('请在教务查询服务中开启考试安排。'),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton(
+                  onPressed: _openQueryServiceSettings,
+                  child: const Text('前往教务查询服务'),
+                ),
+              ),
+            ],
+          );
+        }
         final exams = [..._repository.exams]
           ..sort((a, b) {
             if (a.startAt == null) {
