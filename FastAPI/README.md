@@ -162,18 +162,24 @@ docker run -d --name cqut-notice --restart unless-stopped \
 
 成功响应为 `{"success":true,"data":{"generated_at":"ISO 8601 时间","exams_complete":true,"exams":[]}}`。每项包含 `key`、`course_name`、`time_text`、`campus`、`building`、`room`、`start_at` 和 `end_at`。桌面考试页提供 `kcmc`、`kssj`、`cdxqmc` 和 `cdmc` 四个字段，分别对应课程、时间、校区和场地。页面没有独立的教学楼字段，因此 `building` 为 `""`，`room` 保留原场地，不拆分教学楼和考场。`key` 依次按归一化后的课程、时间、校区、空教学楼和场地生成稳定摘要；时间使用北京时间 `+08:00`。时间未安排、格式无法解析或区间无效时保留 `time_text`，起止时间均为 `null`。成功空数组表示默认学期无考试；查询或翻页失败、字段不完整时，不将部分结果标记为完整。默认学期和翻页只用于服务内部查询，不改变 API 响应结构。
 
-考试按账号和加密凭据合并在途请求，调课按账号、学期和加密凭据合并。同账号、同学期的在途调课请求使用不同登录凭据时返回 409，登录凭据比较包含实际传给学校的账号文本。等待方共享同一个结果或公开错误，查询完成后清理查询表和进程槽。等待方的截止时间为首个请求获准执行的时间加查询预算和 15 秒清理裕量，默认合计 105 秒。仅等待方超时时返回 504，原查询继续执行。客户端离开页面或断开连接不阻止正在运行的查询完成清理。
+考试按账号和加密凭据合并在途请求，调课按账号、学期和加密凭据合并。同账号、同学期的在途调课请求使用不同登录凭据时返回 409，登录凭据比较包含实际传给学校的账号文本。两类查询共享执行槽。槽满时新查询最多等 2.5 秒，仍无空槽则返回 503。等待期间收到的相同请求也合并，所有等待方共享同一个结果或公开错误。查询完成后释放执行槽并清理在途记录。
 
-服务按需启动隔离的考试工作进程，每个进程串行处理查询并复用 Chromium。每次查询使用独立浏览器上下文登录，查询结束即关闭该上下文。达到硬超时时清理工作进程及其浏览器子进程，其他请求可继续使用健康工作进程，服务关闭时回收所有考试工作进程。
+合并请求的等待截止时间从首个请求建立在途记录时起算，包含查询预算和 15 秒清理裕量，默认合计 105 秒。仅等待方超时时返回 504，原查询继续执行。客户端离开页面或断开连接不阻止正在运行的查询完成清理。
+
+考试工作进程串行复用 Chromium，每次查询都创建独立浏览器上下文登录，查询结束即关闭该上下文。已用于查询的进程归还后连续空闲 9 分钟，由后台回收。回收后池中没有其他工作进程时，后台至多预热一个 Chromium，不登录学校或读取账号。预热不会延长保留时间，距上次真实查询归还进程满 30 分钟仍无人使用时释放。达到硬超时时清理工作进程及其浏览器子进程，服务关闭时回收所有考试工作进程。
 
 现有 `/api/jwxt(/.*)?` 代理规则包含考试接口。
 
 ### 查询日志
 
-`jwxt.query` 输出 JSON，`operation` 为 `exams` 或 `notices`。每次实际执行使用随机 `query_id`，阶段事件的 `elapsed_ms` 从独立查询的 `start` 起累计。用 `done`、`error` 统计实际执行的结果和耗时。日志在适用时附带 `status` 或 `error_code`，不记录账号、凭据或 URL。
+`jwxt.query` 输出 JSON，`operation` 为 `exams` 或 `notices`。每条在途记录使用随机 `query_id`。独立查询的 `elapsed_ms` 从建立在途记录时起累计，包含等待执行槽的时间。获槽后才记录 `start`，其中 `metrics.slot_wait_ms` 为等待时长。用 `done`、`error` 统计实际执行的结果和耗时。日志在适用时附带 `status` 或 `error_code`，不记录账号、凭据或 URL。
 
-- 客户端每次 HTTP POST 尝试可在 URL 查询参数传入 `request_id`，用于关联 Cloudflare Tunnel 取消日志的 `dest`。服务端接受 32 位小写十六进制 ID，缺失或无效时生成一个。准入时记录 `request_start`（首个请求）或 `join`（等待方），并记录对应的 `query_id`。每个通过参数校验的请求在处理结束时记录 `request_end`，角色为 `leader`、`join` 或 `rejected`，耗时从该 HTTP handler 开始累计。409、429、503 准入拒绝没有独立查询 ID。等待方自身超时记录 `join_wait_timeout`。handler 任务被取消时记录 `request_cancelled`，没有 HTTP 状态码。422 在进入 handler 前返回。`request_end` 表示 handler 已达到终态，客户端接收情况仍取决于传输链路。
-- 考试含 `browser_launch` 时为冷启动。`exam_worker_acquired` 的 `other_exam_workers_active` 是领取 worker 时仍在运行或清理的其他考试 worker 数。用 `browser_context_start`、`browser_context_done` 和 `browser_page_done` 分别量出上下文和页面建立时间。之后记录 CAS 首次页面加载 `cas_login_page_loaded` 和认证 POST `cas_auth_post_completed`。登录后的 CAS 导航和考试页导航分别使用 `cas_service_navigation_`、`exam_page_navigation_` 前缀，记录 `start`、主框架首个响应 `first_response`、重定向后的主文档响应 `final_response`、文档下载完成 `document_finished`，以及页面 DOM 准备完成 `done`。首个响应和最终响应在没有重定向时对应同一个响应。网络阶段以浏览器事件为准，部分导航可能只产生其中一些事件。
+- 客户端每次 HTTP POST 尝试可在 URL 查询参数传入 `request_id`。请求日志中 `request_id_source=client` 表示收到有效的 32 位小写十六进制 ID，可用于关联 Cloudflare Tunnel 取消日志的 `dest`。`request_id_source=server` 表示 ID 缺失或无效，由服务端生成，仅供服务端内部关联。
+- 建立或加入在途记录时分别记 `request_start` 或 `join`。每个通过参数校验的请求结束时记录 `request_end`，角色为 `leader`、`join` 或 `rejected`，耗时从该 HTTP handler 开始累计。409、429 和等槽超时的 503 在 `request_end` 中不带 `query_id`，可用 `request_id` 关联。等待方自身超时记录 `join_wait_timeout`。handler 被取消时记录 `request_cancelled`，没有 HTTP 状态码。422 在进入 handler 前返回。
+- 首次观察到连接断开时记 `request_disconnect`，`phase` 为 `slot_wait`（等槽）、`executing`（执行中）或 `before_response`（返回前）。使用 `metrics.query_elapsed_ms` 和同一 `query_id` 的各阶段耗时对齐，可定位断连时查询进度。`request_end.disconnected_before_response` 表示写回响应前是否已收到断连信号，无法判断时省略。该字段不能确认客户端最终收到结果。
+- `exam_worker_acquired.metrics` 记录工作进程号 `worker_pid`、领取前的空闲时长 `worker_idle_ms`、之前已用于查询的复用计数 `worker_reuse_count`、自上次分配后淘汰的过期进程数 `expired_workers_evicted` 和其他正在执行或清理的进程数 `other_exam_workers_active`。`worker_prewarmed=1` 表示首次使用后台预热的进程，此时复用计数为 0。以 `browser_launch` 判断本次请求是否承担了启动 Chromium 的开销。
+- 用 `browser_context_start`、`browser_context_done` 和 `browser_page_done` 分别量出上下文和页面建立时间。之后记录 CAS 首次页面加载 `cas_login_page_loaded` 和认证 POST `cas_auth_post_completed`。登录后的 CAS 导航和考试页导航分别使用 `cas_service_navigation_`、`exam_page_navigation_` 前缀，记录 `start`、主框架首个响应 `first_response`、重定向后的主文档响应 `final_response`、文档下载完成 `document_finished`，以及页面 DOM 准备完成 `done`。首个响应和最终响应在没有重定向时对应同一个响应。网络阶段以浏览器事件为准，部分导航可能只产生其中一些事件。
+- 考试页导航超时时，`exam_page_navigation_` 后缀标明当时还在等待的阶段。`first_response_timeout` 表示未观察到首响应，`redirect_timeout` 表示重定向后未见最终响应，`document_transfer_timeout` 表示未见主文档下载完成，`dom_timeout` 表示文档下载后仍未等到 DOM 就绪。导航请求失败时，`request_failed_*` 记录已识别的 Chromium 错误类别，其余归入 `other`。
 - `first_exam_network_request` 和 `first_exam_network_response` 对应同一个匹配的查询 POST。DOM 就绪时尚无请求才短等约 1 秒。服务等待已发出请求的响应，确认自动请求在收到 HTTP 响应前发生网络失败时也允许点击查询一次。`exam_search_click_fallback` 表示实际尝试点击，`first_exam_network_request_failed` 表示首个请求网络失败，此后的请求用 `exam_fallback_network_` 前缀记录。上游返回 HTTP 错误时按原有规则处理。用 `exam_response_body_done`、`exam_pages_done` 和 `browser_context_close_start` 至 `browser_context_close_done` 观察读体、分页和关闭耗时。
 - 考试页在 DOMContentLoaded 后异步上报慢 DOM 样本 `exam_page_dom_timing`。查询照常完成，不额外等待样本。指标给出文档下载到 DOM 就绪的分段、DOMContentLoaded 回调耗时、固定类型资源的数量与生命周期覆盖，以及浏览器支持时缓冲的主线程长任务、长动画帧和其中脚本的覆盖。同一类资源重叠时只计一次覆盖，浏览器只提供已完成且仍在缓冲区的样本。覆盖表示时间重合，单凭重叠时长无法判断资源或脚本是否造成 DOM 阻塞。
 - 调课从 `worker_enter` 开始记录子进程阶段。HTTP 登录用 `http_login_start` 与 `http_login_done`，探测成功记录 `http_probe_hit`，进入浏览器回退记录 `browser_fallback`，采集完成记录 `browser_capture_done`。待阅、已阅数据分别在 `pending_done`、`read_done` 记录完成。

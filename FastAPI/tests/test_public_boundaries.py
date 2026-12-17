@@ -158,6 +158,7 @@ class NoticeFlightTests(unittest.IsolatedAsyncioTestCase):
         events = [json.loads(record.getMessage()) for record in logs.records]
         independent = [event for event in events if "request_id" not in event]
         self.assertEqual(["start", "done", "start", "done"], [event["event"] for event in independent])
+        self.assertTrue(all("request_id_source" not in event for event in independent))
         first_query_id, second_query_id = independent[0]["query_id"], independent[2]["query_id"]
         self.assertNotEqual(first_query_id, second_query_id)
         ends = {event["request_id"]: event for event in events if event["event"] == "request_end"}
@@ -169,7 +170,13 @@ class NoticeFlightTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("query_id", ends[request_id])
         generated = ends.keys() - set(request_ids)
         self.assertEqual(1, len(generated))
-        self.assertRegex(generated.pop(), r"^[0-9a-f]{32}$")
+        generated_id = generated.pop()
+        self.assertRegex(generated_id, r"^[0-9a-f]{32}$")
+        generated_events = [event for event in events if event.get("request_id") == generated_id]
+        self.assertEqual(["request_start", "request_end"], [event["event"] for event in generated_events])
+        self.assertEqual({"server"}, {event["request_id_source"] for event in generated_events})
+        self.assertTrue(all(event["request_id_source"] == "client"
+                            for event in events if event.get("request_id") in request_ids))
         self.assertNotIn("private", str(events))
 
     async def test_join_timeout_and_cancellation_do_not_end_independent_query(self):
