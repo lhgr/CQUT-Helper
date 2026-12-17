@@ -1,11 +1,18 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/theme_manager.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_background.dart';
+import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_header.dart';
+import 'package:cqut_helper/pages/Mine/ClearCache.dart';
+import 'package:cqut_helper/pages/Mine/mine_menu_section.dart';
+import 'package:cqut_helper/pages/Settings/about_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/app_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/appearance_startup_settings_page.dart';
+import 'package:cqut_helper/pages/Settings/backup_restore_page.dart';
+import 'package:cqut_helper/pages/Settings/notification_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/query_service_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/schedule_courses_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/schedule_layout_preview.dart';
@@ -14,6 +21,7 @@ import 'package:cqut_helper/pages/Settings/sync_diagnostics_page.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<void> _openLayoutSettings(WidgetTester tester) async {
@@ -40,6 +48,112 @@ void main() {
     SharedPreferences.setMockInitialValues({'account': 'test-user'});
   });
 
+  testWidgets('从我的设置可进入八个子页并返回', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'CQUT Helper',
+      packageName: 'top.dawndrizzle.cqut',
+      version: '1.0.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: MineMenuSection())),
+    );
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+
+    const destinations = [
+      ('课表与课程', ScheduleCoursesSettingsPage),
+      ('通知与提醒', NotificationSettingsPage),
+      ('教务查询服务', QueryServiceSettingsPage),
+      ('外观与启动', AppearanceStartupSettingsPage),
+      ('备份与恢复', BackupRestorePage),
+      ('同步与修复', SyncDiagnosticsPage),
+      ('存储与日志', ClearCachePage),
+      ('关于应用', AboutSettingsPage),
+    ];
+    for (final (label, page) in destinations) {
+      final entry = find.text(label);
+      await tester.scrollUntilVisible(entry, 120);
+      await tester.tap(entry);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(page), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(entry, findsOneWidget);
+    }
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(MineMenuSection), findsOneWidget);
+  });
+
+  testWidgets('窄屏大字号下切换主题和启动页，返回显示已保存的值', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final manager = ThemeManager();
+    await manager.init();
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: manager,
+        builder: (context, _) => MaterialApp(
+          theme: ThemeData.light(),
+          darkTheme: ThemeData.dark(),
+          themeMode: manager.themeMode,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(1.8)),
+            child: child!,
+          ),
+          home: const AppSettingsPage(
+            initialScope: SettingsScheduleScope(userId: '', yearTerm: ''),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final appearance = find.text('外观与启动');
+    final themeValue = find.text('跟随系统');
+    expect(themeValue, findsOneWidget);
+    expect(
+      tester.getTopLeft(themeValue).dy,
+      greaterThan(tester.getTopLeft(appearance).dy),
+    );
+    await tester.ensureVisible(appearance);
+    await tester.tap(appearance);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('主题模式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('深色模式'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('主题模式'))).brightness,
+      Brightness.dark,
+    );
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('深色模式'), findsOneWidget);
+    await tester.tap(find.text('启动页面'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    expect(find.text('我的'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('深色模式'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('theme_mode'), 'dark');
+    expect(prefs.getInt(ScheduleSettingsManager.defaultHomeTabKey), 2);
+  });
+
   testWidgets('课表设置总页的五个显示选项切换后即时保存', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
@@ -50,18 +164,35 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('显示周末'));
+    await tester.tap(find.text('周末'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('始终隐藏'));
     await tester.pumpAndSettle();
 
     final manager = ScheduleSettingsManager();
     await manager.load();
-    expect(manager.showWeekend, isTrue);
+    expect(manager.weekendMode, ScheduleWeekendMode.alwaysHide);
+    expect(find.text('始终隐藏'), findsOneWidget);
 
-    await tester.tap(find.text('显示节次时间'));
+    await _openLayoutSettings(tester);
+    final header = find.byType(ScheduleHeader);
+    expect(tester.widget<ScheduleHeader>(header).showWeekend, isFalse);
+    await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('隐藏上课地点'));
+    await tester.tap(find.text('周末'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('隐藏授课老师'));
+    await tester.tap(find.text('自动'));
+    await tester.pumpAndSettle();
+    await _openLayoutSettings(tester);
+    expect(tester.widget<ScheduleHeader>(header).showWeekend, isTrue);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('节次时间'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('上课地点'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('授课老师'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('移除地点前的校区标识'));
     await tester.pumpAndSettle();
@@ -71,6 +202,40 @@ void main() {
     expect(manager.layoutSettings.hideLocation, isTrue);
     expect(manager.layoutSettings.hideTeacher, isTrue);
     expect(manager.layoutSettings.removeCampusPrefix, isTrue);
+  });
+
+  testWidgets('课表设置的显示标题和周末入口各有独立的无障碍节点', (tester) async {
+    SharedPreferences.setMockInitialValues({'schedule_show_weekend': true});
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: ScheduleCoursesSettingsPage(
+          scope: SettingsScheduleScope(userId: '', yearTerm: ''),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final heading = tester.getSemantics(find.text('显示'));
+    final weekend = tester.getSemantics(find.text('周末'));
+    final periods = tester.getSemantics(find.text('节次时间'));
+    final headingData = heading.getSemanticsData();
+    final weekendData = weekend.getSemanticsData();
+
+    expect({heading.id, weekend.id, periods.id}, hasLength(3));
+    expect(headingData.label, '显示');
+    expect(headingData.flagsCollection.isHeader, isTrue);
+    expect(headingData.hasAction(SemanticsAction.tap), isFalse);
+    expect(weekendData.label, '周末\n始终显示');
+    expect(weekendData.hasAction(SemanticsAction.tap), isTrue);
+    expect(
+      weekend.rect.height,
+      tester.getSize(find.widgetWithText(ListTile, '周末')).height,
+    );
+
+    tester.semantics.tap(find.semantics.byLabel(weekendData.label));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AlertDialog, '周末'), findsOneWidget);
+    expect(find.text('始终隐藏').hitTestable(), findsOneWidget);
   });
 
   testWidgets('同步与修复入口打开同步修复页面', (tester) async {
@@ -238,7 +403,7 @@ void main() {
 
     expect(find.text('修改尚未保存'), findsOneWidget);
     expect(find.text('继续编辑'), findsOneWidget);
-    expect(find.text('不保存'), findsOneWidget);
+    expect(find.text('放弃修改'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byType(AlertDialog),

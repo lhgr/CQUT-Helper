@@ -1,7 +1,8 @@
+import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:flutter/foundation.dart';
 import 'package:cqut_helper/manager/course_reminder_scheduler.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
-import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/course_reminder_mode.dart';
 import 'package:cqut_helper/utils/android_background_restrictions.dart';
@@ -9,14 +10,19 @@ import 'package:cqut_helper/widgets/app_select_field.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'settings_schedule_scope.dart';
-import 'settings_section_tile.dart';
 import 'reminder_readiness.dart';
 import 'app_settings_page.dart';
+import 'course_reminder_settings.dart';
 
 class NotificationSettingsPage extends StatefulWidget {
   final SettingsScheduleScope scope;
+  final bool showRequiredPermissions;
 
-  const NotificationSettingsPage({super.key, required this.scope});
+  const NotificationSettingsPage({
+    super.key,
+    required this.scope,
+    this.showRequiredPermissions = false,
+  });
 
   @override
   State<NotificationSettingsPage> createState() =>
@@ -29,6 +35,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
   bool get _isIOS => defaultTargetPlatform == TargetPlatform.iOS;
   bool _loading = true;
   bool _working = false;
+  bool _showRequiredPermissions = false;
   bool _remindersEnabled = false;
   int _reminderMinutes = 10;
   bool _reminderAtStart = false;
@@ -41,9 +48,13 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
   CourseAutoMode? _pendingCourseAutoMode;
   String? _pendingPermissionKind;
 
+  CourseReminderPermissionStatus? get _currentPermissions =>
+      _permissionStatusLoadFailed ? null : _permissionStatus;
+
   @override
   void initState() {
     super.initState();
+    _showRequiredPermissions = widget.showRequiredPermissions;
     WidgetsBinding.instance.addObserver(this);
     _load();
   }
@@ -119,7 +130,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
           _remindersEnabled &&
           widget.scope.userId.isNotEmpty) {
         try {
-          await CourseReminderScheduler.rescheduleForUser(widget.scope.userId);
+          await CourseReminderSettings.rebuild(
+            enabled: true,
+            userId: widget.scope.userId,
+          );
         } catch (error, stackTrace) {
           _showFailure(
             '权限状态已刷新，但课程提醒计划未能更新。',
@@ -258,13 +272,12 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
   }
 
   Future<void> _persistReminderSettings({
-    bool? remindersEnabled,
     int? reminderMinutes,
     bool? reminderAtStart,
     CourseAutoMode? courseAutoMode,
   }) async {
     await _manager.saveReminderSettings(
-      remindersEnabled: remindersEnabled ?? _remindersEnabled,
+      remindersEnabled: _remindersEnabled,
       defaultReminderMinutes: reminderMinutes ?? _reminderMinutes,
       defaultReminderAtStart: reminderAtStart ?? _reminderAtStart,
       courseAutoMode: courseAutoMode ?? _courseAutoMode,
@@ -273,11 +286,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
 
   Future<void> _rescheduleReminders() async {
     try {
-      if (_remindersEnabled && widget.scope.userId.isNotEmpty) {
-        await CourseReminderScheduler.rescheduleForUser(widget.scope.userId);
-      } else {
-        await CourseReminderScheduler.cancelAll();
-      }
+      await CourseReminderSettings.rebuild(
+        enabled: _remindersEnabled,
+        userId: widget.scope.userId,
+      );
     } finally {
       await _refreshReminderStatus();
     }
@@ -299,20 +311,15 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     if (_working) return;
     setState(() => _working = true);
     try {
-      if (value &&
-          !await LocalNotifications.ensureCourseReminderPermissions()) {
-        if (!mounted) return;
-        _showMessage(
-          _isIOS ? '请允许系统通知后重试。' : '当前未同时获得通知和精确闹钟权限；请允许通知及“闹钟与提醒”，再重试。',
-        );
-        return;
-      }
+      final saved = await CourseReminderSettings.setEnabled(
+        enabled: value,
+        userId: widget.scope.userId,
+        manager: _manager,
+        requestPermissions: true,
+      );
       if (!mounted) return;
-      await _persistReminderSettings(remindersEnabled: value);
-      if (!mounted) return;
-      setState(() => _remindersEnabled = value);
-      await _rescheduleReminders();
-      await _refreshPermissionStatus(rebuildOnPermissionChange: false);
+      setState(() => _showRequiredPermissions = !saved);
+      if (!saved) _showMessage('请完成所需授权后再开启课前提醒');
     } catch (error, stackTrace) {
       _showFailure(
         '保存或更新课程提醒失败，请重试。',
@@ -321,7 +328,14 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         action: 'save reminder setting failed',
       );
     } finally {
-      if (mounted) setState(() => _working = false);
+      if (mounted) {
+        await _manager.load();
+        if (mounted) {
+          setState(() => _remindersEnabled = _manager.remindersEnabled);
+          await _refreshPermissionStatus(rebuildOnPermissionChange: false);
+        }
+        if (mounted) setState(() => _working = false);
+      }
     }
   }
 
@@ -537,7 +551,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
             constraints.maxWidth < 360 ||
             MediaQuery.textScalerOf(context).scale(14) > 18;
         final tile = ListTile(
-          leading: Icon(icon),
+          leading: AppGroupIcon(icon: icon),
           title: Text(title),
           subtitle: subtitle == null ? null : Text(subtitle),
           trailing: stackAction ? null : action,
@@ -557,8 +571,8 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     );
   }
 
-  Widget _reminderReadinessCard() {
-    final permissions = _permissionStatusLoadFailed ? null : _permissionStatus;
+  Widget _reminderReadinessGroup() {
+    final permissions = _currentPermissions;
     final readiness = ReminderReadiness(
       enabled: _remindersEnabled,
       plan: _reminderStatus,
@@ -567,63 +581,76 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
       readFailed: _permissionStatusLoadFailed || _reminderStatusLoadFailed,
       isIOS: _isIOS,
     );
-    final needsPermissions = _remindersEnabled;
+    final needsPermissions = _remindersEnabled || _showRequiredPermissions;
     String time(DateTime value) =>
         '${value.month}月${value.day}日 ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
-    return Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ListTile(
-            leading: Icon(switch (readiness.condition) {
+    return AppGroup(
+      title: '提醒状态与授权',
+      children: [
+        ListTile(
+          leading: AppGroupIcon(
+            icon: switch (readiness.condition) {
               DiagnosticCondition.normal => Icons.alarm_on_outlined,
               DiagnosticCondition.off => Icons.alarm_off_outlined,
               _ => Icons.info_outline,
-            }),
-            title: const Text('提醒就绪状态'),
-            subtitle: Text(readiness.detail),
+            },
           ),
-          if (_remindersEnabled && !readiness.unreadable) ...[
-            if (_reminderStatus?.nextReminderAt case final next?)
+          title: const Text('提醒就绪状态'),
+          subtitle: Text(readiness.detail),
+        ),
+        if (_remindersEnabled && !readiness.unreadable) ...[
+          if (_reminderStatus?.nextReminderAt case final next?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text('下一条提醒：${time(next)}'),
+            ),
+          if (_isIOS)
+            if (_reminderStatus?.coveredUntil case final until?)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text('下一条提醒：${time(next)}'),
+                child: Text('实际覆盖截至：${time(until)}'),
               ),
-            if (_isIOS)
-              if (_reminderStatus?.coveredUntil case final until?)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Text('实际覆盖截至：${time(until)}'),
-                ),
-          ],
-          if (needsPermissions && _permissionStatusLoadFailed)
-            const ListTile(title: Text('暂时无法读取系统授权状态')),
-          if (needsPermissions && permissions?.supported == true) ...[
-            if (!permissions!.notificationGranted)
-              _permissionTile(
-                icon: Icons.notifications_outlined,
-                title: '通知权限',
-                granted: false,
-                kind: 'notifications',
-              ),
-            if (_remindersEnabled && !_isIOS && !permissions.exactAlarmGranted)
-              _permissionTile(
-                icon: Icons.alarm,
-                title: '精确闹钟',
-                granted: false,
-                kind: 'exactAlarm',
-              ),
-            if (_remindersEnabled &&
-                !_isIOS &&
-                _courseAutoMode != CourseAutoMode.off &&
-                !permissions.dndGranted)
-              _permissionTile(
-                icon: Icons.do_not_disturb_on_outlined,
-                title: '勿扰权限',
-                granted: false,
-                kind: 'dnd',
-              ),
-          ],
+        ],
+        if (needsPermissions && _permissionStatusLoadFailed)
+          const ListTile(title: Text('暂时无法读取系统授权状态')),
+        if (needsPermissions && permissions?.supported == true) ...[
+          if (!permissions!.notificationGranted)
+            _permissionTile(
+              icon: Icons.notifications_outlined,
+              title: '通知权限',
+              granted: false,
+              kind: 'notifications',
+            ),
+          if (!_isIOS && !permissions.exactAlarmGranted)
+            _permissionTile(
+              icon: Icons.alarm,
+              title: '精确闹钟',
+              granted: false,
+              kind: 'exactAlarm',
+            ),
+          if (_remindersEnabled &&
+              !_isIOS &&
+              _courseAutoMode != CourseAutoMode.off &&
+              !permissions.dndGranted)
+            _permissionTile(
+              icon: Icons.do_not_disturb_on_outlined,
+              title: '勿扰权限',
+              granted: false,
+              kind: 'dnd',
+            ),
+        ],
+        if (_remindersEnabled && !CourseReminderSettings.canEnable(permissions))
+          _settingsActionTile(
+            icon: Icons.alarm_off_outlined,
+            title: '停用课前提醒',
+            actionLabel: '关闭提醒',
+            onTap: () => _toggleReminders(false),
+          ),
+        if (readiness.unreadable ||
+            (needsPermissions && _permissionStatusLoadFailed) ||
+            (_remindersEnabled &&
+                readiness.condition != DiagnosticCondition.normal) ||
+            _isIOS)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Wrap(
@@ -661,199 +688,210 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
               ],
             ),
           ),
-          if (_isIOS)
-            const ListTile(
-              leading: Icon(Icons.sync),
-              title: Text('打开应用更新课表与提醒'),
-              subtitle: Text('启动、返回前台和手动刷新时同步。iOS 最多保留 64 条待发送本地通知，请定期打开应用续排。'),
-            ),
-        ],
-      ),
+        if (_isIOS)
+          const ListTile(
+            leading: AppGroupIcon(icon: Icons.sync),
+            title: Text('打开应用更新课表与提醒'),
+            subtitle: Text('启动、返回前台和手动刷新时同步。iOS 最多保留 64 条待发送本地通知，请定期打开应用续排。'),
+          ),
+      ],
     );
   }
 
-  Widget _systemSettingsCard() => Card(
-    child: ExpansionTile(
-      key: const ValueKey('notification-system-settings'),
-      title: const Text('系统与后台设置'),
-      subtitle: const Text('查看通知权限、电池优化与自启动'),
-      children: [
-        if (!_permissionStatusLoadFailed &&
-            _permissionStatus?.supported == true) ...[
-          if (_permissionStatus!.notificationGranted)
+  Widget _systemSettingsGroup() => AppGroup(
+    children: [
+      ExpansionTile(
+        key: const ValueKey('notification-system-settings'),
+        leading: const AppGroupIcon(icon: Icons.settings_suggest_outlined),
+        title: const Text('系统与后台设置'),
+        subtitle: const Text('查看通知权限、电池优化与自启动'),
+        children: [
+          if (!_permissionStatusLoadFailed &&
+              _permissionStatus?.supported == true) ...[
+            if (_permissionStatus!.notificationGranted)
+              _permissionTile(
+                icon: Icons.notifications_outlined,
+                title: '通知权限',
+                granted: true,
+                kind: 'notifications',
+              ),
+            if (_permissionStatus!.exactAlarmGranted)
+              _permissionTile(
+                icon: Icons.alarm,
+                title: '精确闹钟',
+                granted: true,
+                kind: 'exactAlarm',
+              ),
+            if (_permissionStatus!.dndGranted)
+              _permissionTile(
+                icon: Icons.do_not_disturb_on_outlined,
+                title: '勿扰权限',
+                granted: true,
+                kind: 'dnd',
+              ),
             _permissionTile(
-              icon: Icons.notifications_outlined,
-              title: '通知权限',
-              granted: true,
-              kind: 'notifications',
+              icon: Icons.battery_saver_outlined,
+              title: '电池优化',
+              kind: 'appDetails',
+              granted: _permissionStatus!.batteryOptimizationIgnored,
+              grantedLabel: '已忽略优化',
+              deniedLabel: '可能限制后台提醒',
+              onTap: _openBatteryOptimizationSettings,
             ),
-          if (_permissionStatus!.exactAlarmGranted)
-            _permissionTile(
-              icon: Icons.alarm,
-              title: '精确闹钟',
-              granted: true,
-              kind: 'exactAlarm',
-            ),
-          if (_permissionStatus!.dndGranted)
-            _permissionTile(
-              icon: Icons.do_not_disturb_on_outlined,
-              title: '勿扰权限',
-              granted: true,
-              kind: 'dnd',
-            ),
-          _permissionTile(
-            icon: Icons.battery_saver_outlined,
-            title: '电池优化',
-            kind: 'appDetails',
-            granted: _permissionStatus!.batteryOptimizationIgnored,
-            grantedLabel: '已忽略优化',
-            deniedLabel: '可能限制后台提醒',
-            onTap: _openBatteryOptimizationSettings,
+          ],
+          _settingsActionTile(
+            icon: Icons.rocket_launch_outlined,
+            title: '自启动设置',
+            subtitle: '部分手机需要允许应用自启动',
+            onTap: _openAutoStartSettings,
+          ),
+          _settingsActionTile(
+            icon: Icons.settings_outlined,
+            title: '应用系统设置',
+            actionLabel: '打开',
+            onTap: () => _openPermissionSettings('appDetails'),
           ),
         ],
-        _settingsActionTile(
-          icon: Icons.rocket_launch_outlined,
-          title: '自启动设置',
-          subtitle: '部分手机需要允许应用自启动',
-          onTap: _openAutoStartSettings,
+      ),
+    ],
+  );
+
+  Widget _reminderGroup() {
+    final hasRequiredPermissions = CourseReminderSettings.canEnable(
+      _currentPermissions,
+    );
+    return AppGroup(
+      title: '课程提醒',
+      children: [
+        AppGroupSwitchTile(
+          icon: Icons.notifications_outlined,
+          title: '课前提醒',
+          subtitle: _remindersEnabled && !hasRequiredPermissions
+              ? '提醒暂不可用，请检查系统授权'
+              : '按已同步课表和学校作息提醒即将开始的课程',
+          value: _remindersEnabled && hasRequiredPermissions,
+          onChanged: _working || _currentPermissions?.supported == false
+              ? null
+              : _toggleReminders,
         ),
-        _settingsActionTile(
-          icon: Icons.settings_outlined,
-          title: '应用系统设置',
-          actionLabel: '打开',
-          onTap: () => _openPermissionSettings('appDetails'),
-        ),
+        if (_remindersEnabled)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: AppSelectField<int>(
+              value: _reminderAtStart ? 0 : _reminderMinutes,
+              labelText: '默认提前时间',
+              sheetTitle: '选择课程提醒时间',
+              options: [
+                for (final minutes in [5, 10, 15, 30])
+                  AppSelectOption(value: minutes, label: '提前 $minutes 分钟'),
+                const AppSelectOption(value: 0, label: '准时'),
+                if (![5, 10, 15, 30].contains(_reminderMinutes))
+                  AppSelectOption(
+                    value: _reminderMinutes,
+                    label: '自定义 · $_reminderMinutes 分钟',
+                  ),
+                const AppSelectOption(
+                  value: -1,
+                  label: '自定义…',
+                  description: '设置 1 到 120 分钟',
+                ),
+              ],
+              onChanged: _working ? null : _changeReminderChoice,
+            ),
+          ),
       ],
-    ),
+    );
+  }
+
+  Widget _courseModeGroup() => AppGroup(
+    title: '课程期间',
+    children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: AppSelectField<CourseAutoMode>(
+          value: _courseAutoMode,
+          labelText: '上课勿扰与静音',
+          sheetTitle: '选择上课勿扰与静音',
+          options: const [
+            AppSelectOption(
+              value: CourseAutoMode.off,
+              label: '关闭',
+              description: '上课时不调整系统模式',
+            ),
+            AppSelectOption(
+              value: CourseAutoMode.dnd,
+              label: '勿扰模式',
+              description: '上课期间开启系统勿扰模式',
+            ),
+            AppSelectOption(
+              value: CourseAutoMode.silent,
+              label: '静音',
+              description: '上课期间将设备设为静音',
+            ),
+          ],
+          onChanged: !_working && _currentPermissions?.supported == true
+              ? _changeCourseAutoMode
+              : null,
+        ),
+      ),
+      ListTile(
+        leading: const AppGroupIcon(icon: Icons.schedule_outlined),
+        title: Text(
+          _currentPermissions?.autoModeStatus ??
+              (_courseAutoMode == CourseAutoMode.off ? '上课勿扰与静音已关闭' : '等待状态更新'),
+        ),
+        subtitle: const Text('课程结束后恢复原系统状态'),
+      ),
+    ],
   );
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('通知与提醒')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppTheme.pageBackground(context),
+    appBar: AppBar(title: const Text('通知与提醒')),
+    body: _loading
+        ? const Center(child: CircularProgressIndicator())
+        : SafeArea(
+            top: false,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               children: [
-                Text('课程提醒', style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 8),
-                Card(
-                  elevation: 0,
-                  child: Column(
-                    children: [
-                      SwitchListTile(
-                        title: const Text('课前提醒'),
-                        subtitle: const Text('按已同步课表提醒即将开始的课程'),
-                        value: _remindersEnabled,
-                        onChanged: _working ? null : _toggleReminders,
-                      ),
-                      const Divider(height: 1),
-                      const ListTile(
-                        leading: Icon(Icons.info_outline),
-                        title: Text('提醒时间依据已同步课表和学校作息'),
-                      ),
-                      if (_remindersEnabled) ...[
-                        const Divider(height: 1),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                          child: AppSelectField<int>(
-                            value: _reminderAtStart ? 0 : _reminderMinutes,
-                            labelText: '默认提前时间',
-                            sheetTitle: '选择课程提醒时间',
-                            options: [
-                              AppSelectOption(value: 5, label: '提前 5 分钟'),
-                              AppSelectOption(value: 10, label: '提前 10 分钟'),
-                              AppSelectOption(value: 15, label: '提前 15 分钟'),
-                              AppSelectOption(value: 30, label: '提前 30 分钟'),
-                              const AppSelectOption(value: 0, label: '准时'),
-                              if (![5, 10, 15, 30].contains(_reminderMinutes))
-                                AppSelectOption(
-                                  value: _reminderMinutes,
-                                  label: '自定义 · $_reminderMinutes 分钟',
-                                ),
-                              const AppSelectOption(
-                                value: -1,
-                                label: '自定义…',
-                                description: '设置 1 到 120 分钟',
-                              ),
-                            ],
-                            onChanged: _working ? null : _changeReminderChoice,
-                          ),
-                        ),
-                        if (!_isIOS) ...[
-                          const Divider(height: 1),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 8,
-                            ),
-                            child: AppSelectField<CourseAutoMode>(
-                              value: _courseAutoMode,
-                              labelText: '上课勿扰与静音',
-                              sheetTitle: '选择上课勿扰与静音',
-                              options: const [
-                                AppSelectOption(
-                                  value: CourseAutoMode.off,
-                                  label: '关闭',
-                                  description: '上课时不调整系统模式',
-                                ),
-                                AppSelectOption(
-                                  value: CourseAutoMode.dnd,
-                                  label: '勿扰模式',
-                                  description: '上课期间开启系统勿扰模式',
-                                ),
-                                AppSelectOption(
-                                  value: CourseAutoMode.silent,
-                                  label: '静音',
-                                  description: '上课期间将设备设为静音',
-                                ),
-                              ],
-                              onChanged:
-                                  !_working &&
-                                      _permissionStatus?.supported == true
-                                  ? _changeCourseAutoMode
-                                  : null,
-                            ),
-                          ),
-                          ListTile(
-                            leading: const Icon(Icons.schedule_outlined),
-                            title: Text(
-                              _permissionStatus?.autoModeStatus ??
-                                  (_courseAutoMode == CourseAutoMode.off
-                                      ? '上课勿扰与静音已关闭'
-                                      : '等待状态更新'),
-                            ),
-                            subtitle: const Text('课程结束后恢复原系统状态'),
-                          ),
-                        ],
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-                _reminderReadinessCard(),
-                const SizedBox(height: 24),
-                if (!_isIOS) ...[
-                  _systemSettingsCard(),
-                  const SizedBox(height: 24),
+                _reminderGroup(),
+                if (_showRequiredPermissions) ...[
+                  const SizedBox(height: 16),
+                  _reminderReadinessGroup(),
                 ],
-                Card(
-                  elevation: 0,
-                  child: SettingsSectionTile(
-                    icon: Icons.dns_outlined,
-                    title: '教务查询服务',
-                    subtitle: '管理调课通知增强与考试安排',
-                    onTap: () => openAppSettings(
-                      context,
-                      section: AppSettingsSection.queryService,
-                      userId: widget.scope.userId,
-                      yearTerm: widget.scope.yearTerm,
+                if (!_isIOS && _remindersEnabled) ...[
+                  const SizedBox(height: 16),
+                  _courseModeGroup(),
+                ],
+                if (!_showRequiredPermissions) ...[
+                  const SizedBox(height: 16),
+                  _reminderReadinessGroup(),
+                ],
+                if (!_isIOS) ...[
+                  const SizedBox(height: 16),
+                  _systemSettingsGroup(),
+                ],
+                const SizedBox(height: 16),
+                AppGroup(
+                  title: '相关设置',
+                  children: [
+                    AppGroupTile(
+                      icon: Icons.dns_outlined,
+                      title: '教务查询服务',
+                      subtitle: '管理调课通知增强与考试安排',
+                      onTap: () => openAppSettings(
+                        context,
+                        section: AppSettingsSection.queryService,
+                        userId: widget.scope.userId,
+                        yearTerm: widget.scope.yearTerm,
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
-    );
-  }
+          ),
+  );
 }

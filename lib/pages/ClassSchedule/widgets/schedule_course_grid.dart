@@ -10,6 +10,7 @@ import 'package:cqut_helper/pages/ClassSchedule/widgets/course_detail_dialog.dar
 import 'package:cqut_helper/theme/schedule_grid_line_theme.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/exam_schedule_projection.dart';
+import 'package:cqut_helper/utils/schedule_date.dart';
 import 'package:cqut_helper/pages/Exams/exams_page.dart';
 
 typedef CourseDetailEventsResolver = Future<List<EventItem>> Function(
@@ -565,27 +566,6 @@ class _ScheduleCourseGridState extends State<ScheduleCourseGrid> {
     return _ConflictRenderPlan(cards: cards, borders: borders);
   }
 
-  String _weekDayText(int weekDay) {
-    switch (weekDay) {
-      case 1:
-        return '周一';
-      case 2:
-        return '周二';
-      case 3:
-        return '周三';
-      case 4:
-        return '周四';
-      case 5:
-        return '周五';
-      case 6:
-        return '周六';
-      case 7:
-        return '周日';
-      default:
-        return '未知';
-    }
-  }
-
   String _sessionText(EventItem event) {
     final range = _eventRange(event);
     return '${range.start}-${range.end}节';
@@ -601,7 +581,7 @@ class _ScheduleCourseGridState extends State<ScheduleCourseGrid> {
     required _ConflictGroup group,
     required Color closeButtonColor,
   }) {
-    final dayText = _weekDayText(group.weekDay);
+    final dayText = ScheduleDate.weekdayLabel(group.weekDay.toString());
     final groupRange = _groupRange(group);
     final sessionText = '${groupRange.start}-${groupRange.end}节';
     showModalBottomSheet<void>(

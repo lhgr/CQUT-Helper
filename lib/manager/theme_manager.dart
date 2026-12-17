@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'custom_font_store.dart';
 import 'schedule_settings_manager.dart';
 import '../utils/app_logger.dart';
+import '../utils/preference_writes.dart';
 import '../utils/widget_updater.dart';
 
 enum ThemeColorSource { system, scheduleBackground, custom }
@@ -29,7 +30,6 @@ class ThemeManager extends ChangeNotifier {
   static const Color wingColor = Color(0xFFFF98A1);
 
   ThemeMode _themeMode = ThemeMode.system;
-  bool _isSystemColor = true;
   Color _customColor = Colors.blue;
   ThemeColorSource _colorSource = ThemeColorSource.system;
   Color? _scheduleBackgroundColor;
@@ -39,6 +39,7 @@ class ThemeManager extends ChangeNotifier {
   final _customFontStore = CustomFontStore();
   CustomFont? _customFont;
   Future<void>? _fontOperation;
+  Future<void>? _colorWrite;
 
   ThemeMode get themeMode => _themeMode;
   bool get isSystemColor => _colorSource == ThemeColorSource.system;
@@ -100,7 +101,7 @@ class ThemeManager extends ChangeNotifier {
     final savedMode = prefs.getString(_themeModeKey);
     _themeMode = _parsePersistedMode(savedMode);
 
-    _isSystemColor = prefs.getBool(_isSystemColorKey) ?? true;
+    final legacySystemColor = prefs.getBool(_isSystemColorKey) ?? true;
     final savedColor = prefs.getInt(_customColorKey);
     _customColor = savedColor == null ? Colors.blue : Color(savedColor);
     _wingColorUnlocked = prefs.getBool(_wingColorUnlockedKey) ?? false;
@@ -118,15 +119,19 @@ class ThemeManager extends ChangeNotifier {
     _colorSource = ThemeColorSource.values.firstWhere(
       (source) => source.name == sourceName,
       orElse: () =>
-          _isSystemColor ? ThemeColorSource.system : ThemeColorSource.custom,
+          legacySystemColor ? ThemeColorSource.system : ThemeColorSource.custom,
     );
     if (_colorSource == ThemeColorSource.scheduleBackground &&
         !canUseScheduleBackgroundColor) {
       _colorSource = ThemeColorSource.system;
       _scheduleBackgroundColor = null;
-      await _persistColorSelection(prefs);
+      await _persistColorSelection(
+        prefs,
+        source: _colorSource,
+        customColor: _customColor,
+        backgroundColor: null,
+      );
     }
-    _isSystemColor = isSystemColor;
     await _runFontOperation(() async {
       _customFont = await _customFontStore.restore(prefs);
     });
@@ -238,30 +243,25 @@ class ThemeManager extends ChangeNotifier {
     );
   }
 
-  Future<bool> setColorSource(ThemeColorSource source) async {
-    if (source == ThemeColorSource.scheduleBackground &&
-        !canUseScheduleBackgroundColor) {
-      return false;
-    }
-    if (_colorSource == source) return true;
-    _colorSource = source;
-    _isSystemColor = isSystemColor;
-    final prefs = await SharedPreferences.getInstance();
-    await _persistColorSelection(prefs);
-    notifyListeners();
-    return true;
-  }
+  Future<bool> setColorSource(ThemeColorSource source) =>
+      _queueColorWrite(() async {
+        if (source == ThemeColorSource.scheduleBackground &&
+            !canUseScheduleBackgroundColor) {
+          return false;
+        }
+        if (_colorSource != source) await _saveColorSelection(source: source);
+        return true;
+      });
 
-  Future<void> setCustomColor(Color color) async {
-    final changed =
-        _customColor != color || _colorSource != ThemeColorSource.custom;
-    _customColor = color;
-    _colorSource = ThemeColorSource.custom;
-    _isSystemColor = false;
-    final prefs = await SharedPreferences.getInstance();
-    await _persistColorSelection(prefs);
-    if (changed) notifyListeners();
-  }
+  Future<void> setCustomColor(Color color) => _queueColorWrite(() async {
+    if (_customColor == color && _colorSource == ThemeColorSource.custom) {
+      return;
+    }
+    await _saveColorSelection(
+      source: ThemeColorSource.custom,
+      customColor: color,
+    );
+  });
 
   Future<bool> unlockWingColor() async {
     if (_wingColorUnlocked) return false;
@@ -280,50 +280,85 @@ class ThemeManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> applyScheduleBackgroundColor(Color color) async {
-    _scheduleBackgroundColor = color;
-    _hasScheduleBackground = true;
-    _colorSource = ThemeColorSource.scheduleBackground;
-    _isSystemColor = false;
-    final prefs = await SharedPreferences.getInstance();
-    await _persistColorSelection(prefs);
-    notifyListeners();
-  }
+  Future<void> applyScheduleBackgroundColor(Color color) => _queueColorWrite(
+    () => _saveColorSelection(
+      source: ThemeColorSource.scheduleBackground,
+      background: (true, color),
+    ),
+  );
 
-  Future<void> clearScheduleBackgroundColor() async {
-    _colorSource = ThemeColorSource.system;
-    _scheduleBackgroundColor = null;
-    _hasScheduleBackground = false;
-    _isSystemColor = isSystemColor;
-    final prefs = await SharedPreferences.getInstance();
-    await _persistColorSelection(prefs);
-    notifyListeners();
-  }
+  Future<void> clearScheduleBackgroundColor() => _queueColorWrite(
+    () => _saveColorSelection(
+      source: _colorSource == ThemeColorSource.scheduleBackground
+          ? ThemeColorSource.system
+          : _colorSource,
+      background: (false, null),
+    ),
+  );
 
-  Future<void> invalidateScheduleBackgroundColor() async {
-    if (_colorSource == ThemeColorSource.scheduleBackground) {
-      _colorSource = ThemeColorSource.system;
+  /// Called after a replacement wallpaper has been saved. Keep the active
+  /// background seed if extraction failed, or drop an unused cached seed.
+  Future<void> updateScheduleBackgroundColor(Color? color) => _queueColorWrite(
+    () => _saveColorSelection(
+      source: _colorSource,
+      background: (
+        true,
+        _colorSource == ThemeColorSource.scheduleBackground
+            ? color ?? _scheduleBackgroundColor
+            : null,
+      ),
+    ),
+  );
+
+  Future<T> _queueColorWrite<T>(Future<T> Function() action) {
+    final pending = _colorWrite;
+    final operation = pending == null
+        ? Future<T>.sync(action)
+        : pending.then((_) => action());
+    late final Future<void> tail;
+    void clearTail() {
+      if (identical(_colorWrite, tail)) _colorWrite = null;
     }
-    _scheduleBackgroundColor = null;
-    _hasScheduleBackground = true;
-    _isSystemColor = isSystemColor;
+
+    tail = operation.then(
+      (_) => clearTail(),
+      onError: (Object _) => clearTail(),
+    );
+    _colorWrite = tail;
+    return operation;
+  }
+
+  Future<void> _saveColorSelection({
+    required ThemeColorSource source,
+    Color? customColor,
+    (bool, Color?)? background,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    await _persistColorSelection(prefs);
+    final (hasBackground, backgroundColor) =
+        background ?? (_hasScheduleBackground, _scheduleBackgroundColor);
+    final selectedCustomColor = customColor ?? _customColor;
+    await _persistColorSelection(
+      prefs,
+      source: source,
+      customColor: selectedCustomColor,
+      backgroundColor: backgroundColor,
+    );
+    _colorSource = source;
+    _customColor = selectedCustomColor;
+    _hasScheduleBackground = hasBackground;
+    _scheduleBackgroundColor = backgroundColor;
     notifyListeners();
   }
 
-  Future<void> _persistColorSelection(SharedPreferences prefs) async {
-    await prefs.setString(_colorSourceKey, _colorSource.name);
-    await prefs.setBool(_isSystemColorKey, isSystemColor);
-    await prefs.setInt(_customColorKey, _customColor.toARGB32());
-    final backgroundColor = _scheduleBackgroundColor;
-    if (backgroundColor == null) {
-      await prefs.remove(_scheduleBackgroundColorKey);
-    } else {
-      await prefs.setInt(
-        _scheduleBackgroundColorKey,
-        backgroundColor.toARGB32(),
-      );
-    }
-  }
+  Future<void> _persistColorSelection(
+    SharedPreferences prefs, {
+    required ThemeColorSource source,
+    required Color customColor,
+    required Color? backgroundColor,
+  }) => writePreferences(prefs, {
+    _colorSourceKey: source.name,
+    _isSystemColorKey: source == ThemeColorSource.system,
+    _customColorKey: customColor.toARGB32(),
+    _scheduleBackgroundColorKey: backgroundColor?.toARGB32(),
+  });
 }

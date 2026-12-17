@@ -26,7 +26,7 @@ void main() {
           height: 310,
           child: ScheduleLayoutPreview(
             settings: settings,
-            showWeekend: false,
+            weekendMode: ScheduleWeekendMode.alwaysHide,
             timeInfoEnabled: true,
           ),
         ),
@@ -34,7 +34,7 @@ void main() {
     );
   }
 
-  testWidgets('背景预览顶部与时间列和底栏保持透明', (tester) async {
+  testWidgets('背景预览的日期、时间和底栏保持透明，只使用壁纸自身叠色', (tester) async {
     final file = existingImage();
     expect(file.existsSync(), isTrue);
 
@@ -42,6 +42,7 @@ void main() {
       preview(
         ScheduleLayoutSettings(
           backgroundImagePath: file.path,
+          backgroundOpacity: .25,
           colorMode: ScheduleColorMode.auto,
           analyzedBackgroundBrightness: Brightness.dark,
         ),
@@ -66,7 +67,13 @@ void main() {
     );
     expect((header.decoration! as BoxDecoration).color, Colors.transparent);
     expect(timeColumn.color, Colors.transparent);
-    expect((bottomBar.decoration! as BoxDecoration).color, Colors.transparent);
+    final bottomDecoration = bottomBar.decoration! as BoxDecoration;
+    expect(bottomDecoration.color, Colors.transparent);
+    expect(bottomDecoration.border, isNull);
+    final overlay = tester.widget<ColoredBox>(
+      find.byKey(ScheduleBackground.opacityOverlayKey),
+    );
+    expect(overlay.color.a, closeTo(.25, .001));
     expect(Theme.of(tester.element(headerFinder)).brightness, Brightness.dark);
     final firstCourseCard = tester.widget<ScheduleCourseCard>(
       find.byType(ScheduleCourseCard).first,

@@ -6,18 +6,36 @@ import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/schedule_update_worker.dart';
 import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/widgets/background_polling_setup_dialog.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'query_service_privacy_page.dart';
 import 'settings_schedule_scope.dart';
 
-enum _QueryFeature { exams, notices }
+enum QueryServiceFeature { exams, notices }
+
+Future<void> openQueryServiceFeature(
+  BuildContext context,
+  QueryServiceFeature feature, {
+  String? userId,
+}) async {
+  final scope = await SettingsScheduleScope.resolve(userId: userId);
+  if (!context.mounted) return;
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) =>
+          QueryServiceSettingsPage(scope: scope, initialFeature: feature),
+    ),
+  );
+}
 
 class QueryServiceSettingsPage extends StatefulWidget {
-  const QueryServiceSettingsPage({super.key, this.scope});
+  const QueryServiceSettingsPage({super.key, this.scope, this.initialFeature});
 
   final SettingsScheduleScope? scope;
+  final QueryServiceFeature? initialFeature;
 
   @override
   State<QueryServiceSettingsPage> createState() =>
@@ -120,37 +138,39 @@ class _QueryServiceSettingsPageState extends State<QueryServiceSettingsPage> {
     }
   }
 
-  Future<void> _toggle(_QueryFeature feature, bool enabled) => _run(() async {
-    final settings = _settings!;
-    if (enabled && !settings.consented) {
-      final accepted = await _openPrivacy(
-        settings.baseUrl,
-        requestConsent: true,
-      );
-      if (!accepted || !mounted) return;
-    }
-    final enablingNotices = enabled && feature == _QueryFeature.notices;
-    if (enablingNotices && LocalNotifications.isSupported) {
-      if (!await LocalNotifications.ensurePermission()) {
-        _showMessage('请允许系统通知后再开启调课通知增强');
-        return;
+  Future<void> _toggle(QueryServiceFeature feature, bool enabled) => _run(
+    () async {
+      final settings = _settings!;
+      if (enabled && !settings.consented) {
+        final accepted = await _openPrivacy(
+          settings.baseUrl,
+          requestConsent: true,
+        );
+        if (!accepted || !mounted) return;
       }
-      if (!mounted) return;
-    }
-    await _persist(
-      baseUrl: settings.baseUrl,
-      consented: settings.consented || enabled,
-      noticeEnabled: feature == _QueryFeature.notices
-          ? enabled
-          : settings.canQueryNotices,
-      examsEnabled: feature == _QueryFeature.exams
-          ? enabled
-          : settings.canQueryExams,
-    );
-    if (enablingNotices && mounted && _settings!.canQueryNotices) {
-      await showBackgroundPollingSetupDialog(context);
-    }
-  });
+      final enablingNotices = enabled && feature == QueryServiceFeature.notices;
+      if (enablingNotices && LocalNotifications.isSupported) {
+        if (!await LocalNotifications.ensurePermission()) {
+          _showMessage('请允许系统通知后再开启调课通知增强');
+          return;
+        }
+        if (!mounted) return;
+      }
+      await _persist(
+        baseUrl: settings.baseUrl,
+        consented: settings.consented || enabled,
+        noticeEnabled: feature == QueryServiceFeature.notices
+            ? enabled
+            : settings.canQueryNotices,
+        examsEnabled: feature == QueryServiceFeature.exams
+            ? enabled
+            : settings.canQueryExams,
+      );
+      if (enablingNotices && mounted && _settings!.canQueryNotices) {
+        await showBackgroundPollingSetupDialog(context);
+      }
+    },
+  );
 
   Future<void> _editAddress() => _run(() async {
     final settings = _settings!;
@@ -217,6 +237,7 @@ class _QueryServiceSettingsPageState extends State<QueryServiceSettingsPage> {
   Widget build(BuildContext context) {
     final settings = _settings;
     return Scaffold(
+      backgroundColor: AppTheme.pageBackground(context),
       appBar: AppBar(title: const Text('教务查询服务')),
       body: settings != null
           ? _buildSettings(settings)
@@ -235,99 +256,109 @@ class _QueryServiceSettingsPageState extends State<QueryServiceSettingsPage> {
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
     final isDefault =
         settings.baseUrl == ScheduleSettingsManager.officialNoticeApiBaseUrl;
+    final featureOrder = widget.initialFeature == QueryServiceFeature.notices
+        ? const [QueryServiceFeature.notices, QueryServiceFeature.exams]
+        : QueryServiceFeature.values;
     return SafeArea(
       top: false,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                SwitchListTile(
-                  title: const Text('考试安排'),
-                  subtitle: const Text('查询考试时间与地点，在课表和桌面小组件中显示'),
-                  value: settings.canQueryExams,
-                  onChanged: _working
+          AppGroup(
+            title: '查询功能',
+            children: [
+              for (final feature in featureOrder)
+                _featureSwitch(feature, settings, isAndroid: isAndroid),
+              if (settings.canQueryNotices && isAndroid)
+                AppGroupTile(
+                  icon: Icons.battery_saver_outlined,
+                  title: '后台运行设置',
+                  subtitle: '允许后台运行和自启动',
+                  onTap: _working
                       ? null
-                      : (value) => _toggle(_QueryFeature.exams, value),
+                      : () => showBackgroundPollingSetupDialog(context),
                 ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                SwitchListTile(
-                  title: const Text('调课通知增强'),
-                  subtitle: Text(
-                    isAndroid ? '支持后台检查调课通知，更新受影响的教学周' : '启动、返回前台和手动同步时检查调课通知',
-                  ),
-                  value: settings.canQueryNotices,
-                  onChanged: _working
-                      ? null
-                      : (value) => _toggle(_QueryFeature.notices, value),
-                ),
-                if (settings.canQueryNotices) ...[
-                  if (isAndroid)
-                    ListTile(
-                      title: const Text('后台运行设置'),
-                      subtitle: const Text('允许后台运行和自启动'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: _working
-                          ? null
-                          : () => showBackgroundPollingSetupDialog(context),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        OutlinedButton(
-                          onPressed: _working || _testingAvailability
-                              ? null
-                              : _testAvailability,
-                          child: Text(
-                            _testingAvailability ? '检查中…' : '检查调课服务可用性',
-                          ),
-                        ),
-                        if (_availabilityMessage case final message?)
-                          Text(message),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
-            ),
+            ],
           ),
-          const SizedBox(height: 12),
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.dns_outlined),
-                  title: Text(isDefault ? '默认服务地址' : '自定义服务地址'),
-                  subtitle: Text(settings.baseUrl),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _working ? null : _editAddress,
+          const SizedBox(height: 16),
+          AppGroup(
+            title: '服务连接',
+            children: [
+              AppGroupTile(
+                icon: Icons.dns_outlined,
+                title: isDefault ? '默认服务地址' : '自定义服务地址',
+                subtitle: settings.baseUrl,
+                onTap: _working ? null : _editAddress,
+              ),
+              if (settings.canQueryNotices)
+                AppGroupTile(
+                  icon: Icons.network_check_outlined,
+                  title: '检查调课服务可用性',
+                  subtitle: _testingAvailability
+                      ? '正在检查…'
+                      : _availabilityMessage,
+                  trailing: _testingAvailability
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync_outlined, size: 19),
+                  onTap: _working || _testingAvailability
+                      ? null
+                      : _testAvailability,
                 ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.privacy_tip_outlined),
-                  title: const Text('查看隐私说明'),
-                  subtitle: Text(settings.consented ? '已同意' : '首次开启时需阅读并同意'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _working ? null : () => _openPrivacy(settings.baseUrl),
+            ],
+          ),
+          const SizedBox(height: 16),
+          AppGroup(
+            title: '隐私与授权',
+            children: [
+              AppGroupTile(
+                icon: Icons.privacy_tip_outlined,
+                title: '查看隐私说明',
+                value: settings.consented ? '已同意' : '尚未同意',
+                onTap: _working ? null : () => _openPrivacy(settings.baseUrl),
+              ),
+              if (settings.consented)
+                AppGroupTile(
+                  icon: Icons.remove_circle_outline,
+                  iconColor: Theme.of(context).colorScheme.error,
+                  title: '撤回同意',
+                  subtitle: '同时关闭考试安排和调课通知查询',
+                  onTap: _working ? null : _revokeConsent,
                 ),
-                if (settings.consented)
-                  ListTile(
-                    leading: const Icon(Icons.remove_circle_outline),
-                    title: const Text('撤回同意'),
-                    subtitle: const Text('同时关闭考试安排和调课通知查询'),
-                    enabled: !_working,
-                    onTap: _working ? null : _revokeConsent,
-                  ),
-              ],
-            ),
+            ],
           ),
         ],
       ),
+    );
+  }
+
+  Widget _featureSwitch(
+    QueryServiceFeature feature,
+    QueryServiceSettings settings, {
+    required bool isAndroid,
+  }) {
+    final (icon, title, description, enabled) = switch (feature) {
+      QueryServiceFeature.exams => (
+        Icons.event_note_outlined,
+        '考试安排',
+        '查询考试时间与地点，在课表和桌面小组件中显示',
+        settings.canQueryExams,
+      ),
+      QueryServiceFeature.notices => (
+        Icons.notifications_active_outlined,
+        '调课通知增强',
+        isAndroid ? '支持后台检查调课通知，更新受影响的教学周' : '启动、返回前台和手动同步时检查调课通知',
+        settings.canQueryNotices,
+      ),
+    };
+    return AppGroupSwitchTile(
+      icon: icon,
+      title: title,
+      subtitle: description,
+      value: enabled,
+      onChanged: _working ? null : (value) => _toggle(feature, value),
     );
   }
 }

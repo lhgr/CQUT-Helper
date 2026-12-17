@@ -1,5 +1,7 @@
 import 'package:cqut_helper/api/auth/forget_password_api.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -246,272 +248,223 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('忘记密码')),
+      backgroundColor: AppTheme.pageBackground(context),
+      appBar: AppTheme.pageAppBar(context, '忘记密码'),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
+          padding: AppTheme.pagePadding,
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 480),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    '重置统一身份认证密码',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '验证手机号后设置新密码',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  _StepHeader(step: _step),
-                  if (_operationError != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _operationError!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+              child: AppGroupSurface(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        '重置统一身份认证密码',
+                        style: Theme.of(context).textTheme.titleLarge,
                       ),
-                    ),
-                  ],
-                  const SizedBox(height: 24),
-                  if (_step == 0) ...[
-                    TextFormField(
-                      controller: _phoneController,
-                      focusNode: _phoneFocus,
-                      enabled: !_isLoading,
-                      onChanged: (_) => setState(() {
-                        _phoneError = null;
-                        _operationError = null;
-                      }),
-                      textInputAction: TextInputAction.done,
-                      onFieldSubmitted: (_) => _sendCode(),
-                      keyboardType: TextInputType.phone,
-                      decoration: InputDecoration(
-                        labelText: '手机号',
-                        errorText: _phoneError,
-                        errorMaxLines: 3,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
+                      const SizedBox(height: 8),
+                      Text(
+                        '验证手机号后设置新密码',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                    SizedBox(height: 16),
-                    FilledButton(
-                      onPressed: _isLoading ? null : _sendCode,
-                      style: FilledButton.styleFrom(
-                        padding: EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                      const SizedBox(height: 20),
+                      _StepHeader(step: _step),
+                      if (_operationError != null) ...[
+                        const SizedBox(height: 12),
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            _operationError!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
                         ),
-                        elevation: 0,
-                      ),
-                      child: _isLoading
-                          ? SizedBox(
-                              height: 24,
-                              width: 24,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Text(
-                              '发送验证码',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
+                      ],
+                      const SizedBox(height: 24),
+                      if (_step == 0) ...[
+                        TextFormField(
+                          controller: _phoneController,
+                          focusNode: _phoneFocus,
+                          enabled: !_isLoading,
+                          onChanged: (_) => setState(() {
+                            _phoneError = null;
+                            _operationError = null;
+                          }),
+                          textInputAction: TextInputAction.done,
+                          onFieldSubmitted: (_) => _sendCode(),
+                          keyboardType: TextInputType.phone,
+                          decoration: InputDecoration(
+                            labelText: '手机号',
+                            errorText: _phoneError,
+                            errorMaxLines: 3,
+                          ),
+                        ),
+                        SizedBox(height: 16),
+                        FilledButton(
+                          onPressed: _isLoading ? null : _sendCode,
+                          child: _isLoading
+                              ? SizedBox(
+                                  height: 24,
+                                  width: 24,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('发送验证码'),
+                        ),
+                      ],
+                      if (_step == 1) ...[
+                        Text(
+                          '验证码已发送到：${_phoneController.text.trim()}',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                        SizedBox(height: 12),
+                        TextFormField(
+                          controller: _codeController,
+                          focusNode: _codeFocus,
+                          enabled: !_isLoading,
+                          autofillHints: const [AutofillHints.oneTimeCode],
+                          textInputAction: TextInputAction.done,
+                          onFieldSubmitted: (_) => _verifyCode(),
+                          onChanged: (_) => setState(() {
+                            _codeError = null;
+                            _operationError = null;
+                          }),
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                            labelText: '验证码',
+                            errorText: _codeError,
+                            errorMaxLines: 3,
+                          ),
+                        ),
+                        SizedBox(height: 16),
+                        _RecoveryActions(
+                          secondary: OutlinedButton(
+                            onPressed: _isLoading ? null : _modifyPhone,
+                            child: Text('修改手机号'),
+                          ),
+                          primary: FilledButton(
+                            onPressed: _isLoading ? null : _verifyCode,
+                            child: _isLoading
+                                ? SizedBox(
+                                    height: 24,
+                                    width: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Text('验证验证码'),
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: _isLoading ? null : _sendCode,
+                            child: const Text('重新发送验证码'),
+                          ),
+                        ),
+                      ],
+                      if (_step == 2) ...[
+                        TextFormField(
+                          controller: _passwordController,
+                          focusNode: _passwordFocus,
+                          enabled: !_isLoading,
+                          autofillHints: const [AutofillHints.newPassword],
+                          textInputAction: TextInputAction.next,
+                          onChanged: (_) => setState(() {
+                            _passwordError = null;
+                            _operationError = null;
+                          }),
+                          obscureText: _obscurePassword,
+                          decoration: InputDecoration(
+                            labelText: '新密码',
+                            errorText: _passwordError,
+                            errorMaxLines: 3,
+                            suffixIcon: IconButton(
+                              tooltip: _obscurePassword ? '显示新密码' : '隐藏新密码',
+                              icon: Icon(
+                                _obscurePassword
+                                    ? Icons.visibility_off
+                                    : Icons.visibility,
+                              ),
+                              onPressed: () => setState(
+                                () => _obscurePassword = !_obscurePassword,
                               ),
                             ),
-                    ),
-                  ],
-                  if (_step == 1) ...[
-                    Text(
-                      '验证码已发送到：${_phoneController.text.trim()}',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                    SizedBox(height: 12),
-                    TextFormField(
-                      controller: _codeController,
-                      focusNode: _codeFocus,
-                      enabled: !_isLoading,
-                      autofillHints: const [AutofillHints.oneTimeCode],
-                      textInputAction: TextInputAction.done,
-                      onFieldSubmitted: (_) => _verifyCode(),
-                      onChanged: (_) => setState(() {
-                        _codeError = null;
-                        _operationError = null;
-                      }),
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: '验证码',
-                        errorText: _codeError,
-                        errorMaxLines: 3,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                    SizedBox(height: 16),
-                    _RecoveryActions(
-                      secondary: OutlinedButton(
-                        onPressed: _isLoading ? null : _modifyPhone,
-                        style: OutlinedButton.styleFrom(
-                          padding: EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                        child: Text('修改手机号'),
-                      ),
-                      primary: FilledButton(
-                        onPressed: _isLoading ? null : _verifyCode,
-                        style: FilledButton.styleFrom(
-                          padding: EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          elevation: 0,
-                        ),
-                        child: _isLoading
-                            ? SizedBox(
-                                height: 24,
-                                width: 24,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Text(
-                                '验证验证码',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                        SizedBox(height: 16),
+                        TextFormField(
+                          controller: _password2Controller,
+                          focusNode: _confirmFocus,
+                          enabled: !_isLoading,
+                          autofillHints: const [AutofillHints.newPassword],
+                          textInputAction: TextInputAction.done,
+                          onFieldSubmitted: (_) => _resetPassword(),
+                          onChanged: (_) => setState(() {
+                            _confirmError = null;
+                            _operationError = null;
+                          }),
+                          obscureText: _obscurePassword2,
+                          decoration: InputDecoration(
+                            labelText: '确认新密码',
+                            errorText: _confirmError,
+                            errorMaxLines: 3,
+                            suffixIcon: IconButton(
+                              tooltip: _obscurePassword2 ? '显示确认密码' : '隐藏确认密码',
+                              icon: Icon(
+                                _obscurePassword2
+                                    ? Icons.visibility_off
+                                    : Icons.visibility,
                               ),
-                      ),
-                    ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: _isLoading ? null : _sendCode,
-                        child: const Text('重新发送验证码'),
-                      ),
-                    ),
-                  ],
-                  if (_step == 2) ...[
-                    TextFormField(
-                      controller: _passwordController,
-                      focusNode: _passwordFocus,
-                      enabled: !_isLoading,
-                      autofillHints: const [AutofillHints.newPassword],
-                      textInputAction: TextInputAction.next,
-                      onChanged: (_) => setState(() {
-                        _passwordError = null;
-                        _operationError = null;
-                      }),
-                      obscureText: _obscurePassword,
-                      decoration: InputDecoration(
-                        labelText: '新密码',
-                        errorText: _passwordError,
-                        errorMaxLines: 3,
-                        suffixIcon: IconButton(
-                          tooltip: _obscurePassword ? '显示新密码' : '隐藏新密码',
-                          icon: Icon(
-                            _obscurePassword
-                                ? Icons.visibility_off
-                                : Icons.visibility,
-                          ),
-                          onPressed: () => setState(
-                            () => _obscurePassword = !_obscurePassword,
-                          ),
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                    SizedBox(height: 16),
-                    TextFormField(
-                      controller: _password2Controller,
-                      focusNode: _confirmFocus,
-                      enabled: !_isLoading,
-                      autofillHints: const [AutofillHints.newPassword],
-                      textInputAction: TextInputAction.done,
-                      onFieldSubmitted: (_) => _resetPassword(),
-                      onChanged: (_) => setState(() {
-                        _confirmError = null;
-                        _operationError = null;
-                      }),
-                      obscureText: _obscurePassword2,
-                      decoration: InputDecoration(
-                        labelText: '确认新密码',
-                        errorText: _confirmError,
-                        errorMaxLines: 3,
-                        suffixIcon: IconButton(
-                          tooltip: _obscurePassword2 ? '显示确认密码' : '隐藏确认密码',
-                          icon: Icon(
-                            _obscurePassword2
-                                ? Icons.visibility_off
-                                : Icons.visibility,
-                          ),
-                          onPressed: () => setState(
-                            () => _obscurePassword2 = !_obscurePassword2,
-                          ),
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                    SizedBox(height: 12),
-                    Text(
-                      '密码必须包含:大写字母、小写字母、数字、字符中任意三种以上组合，长度为8-20个字符。',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.outline,
-                      ),
-                    ),
-                    SizedBox(height: 16),
-                    _RecoveryActions(
-                      secondary: OutlinedButton(
-                        onPressed: _isLoading
-                            ? null
-                            : () => setState(() => _step = 1),
-                        style: OutlinedButton.styleFrom(
-                          padding: EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: Text('返回'),
-                      ),
-                      primary: FilledButton(
-                        onPressed: _isLoading ? null : _resetPassword,
-                        style: FilledButton.styleFrom(
-                          padding: EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          elevation: 0,
-                        ),
-                        child: _isLoading
-                            ? SizedBox(
-                                height: 24,
-                                width: 24,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Text(
-                                '重置密码',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                              onPressed: () => setState(
+                                () => _obscurePassword2 = !_obscurePassword2,
                               ),
-                      ),
-                    ),
-                  ],
-                ],
+                            ),
+                          ),
+                        ),
+                        SizedBox(height: 12),
+                        Text(
+                          '密码必须包含:大写字母、小写字母、数字、字符中任意三种以上组合，长度为8-20个字符。',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                        ),
+                        SizedBox(height: 16),
+                        _RecoveryActions(
+                          secondary: OutlinedButton(
+                            onPressed: _isLoading
+                                ? null
+                                : () => setState(() => _step = 1),
+                            child: Text('返回'),
+                          ),
+                          primary: FilledButton(
+                            onPressed: _isLoading ? null : _resetPassword,
+                            child: _isLoading
+                                ? SizedBox(
+                                    height: 24,
+                                    width: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Text('重置密码'),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -556,8 +509,7 @@ class _StepHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
-    final outline = Theme.of(context).colorScheme.outline;
+    final colors = Theme.of(context).colorScheme;
     final numberStyle = DefaultTextStyle.of(context).style
         .copyWith(fontWeight: FontWeight.bold);
     final numberMetrics = TextPainter(
@@ -574,21 +526,23 @@ class _StepHeader extends StatelessWidget {
     Widget dot(int index, String label) {
       final active = index == step;
       final done = index < step;
-      final bg = done ? color : (active ? color : Colors.transparent);
-      final fg = done || active
-          ? Theme.of(context).colorScheme.onPrimary
-          : outline;
+      final bg = active
+          ? colors.primary
+          : done
+          ? colors.primaryContainer
+          : colors.surfaceContainerHighest;
+      final fg = active
+          ? colors.onPrimary
+          : done
+          ? colors.onPrimaryContainer
+          : colors.onSurfaceVariant;
       return Expanded(
         child: Column(
           children: [
             Container(
               width: circleSize,
               height: circleSize,
-              decoration: BoxDecoration(
-                color: bg,
-                shape: BoxShape.circle,
-                border: Border.all(color: active || done ? color : outline),
-              ),
+              decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
               alignment: Alignment.center,
               child: Text(
                 '${index + 1}',
@@ -598,8 +552,9 @@ class _StepHeader extends StatelessWidget {
             SizedBox(height: 8),
             Text(
               label,
+              textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: active ? color : outline,
+                color: active ? colors.primary : colors.onSurfaceVariant,
                 fontWeight: active ? FontWeight.bold : null,
               ),
             ),

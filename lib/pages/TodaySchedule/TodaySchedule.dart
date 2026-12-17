@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui show FontFeature;
 
 import 'package:cqut_helper/model/class_schedule_model.dart';
 import 'package:cqut_helper/model/academic_calendar_model.dart';
@@ -15,6 +16,7 @@ import 'package:cqut_helper/utils/widget_navigation.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 import 'package:cqut_helper/pages/Login/Login.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 class TodayScheduleView extends StatefulWidget {
@@ -42,10 +44,9 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
   int _lastHandledWidgetNavigationToken = 0;
   bool _handlingWidgetNavigation = false;
   DateTime? _widgetDate;
-  DateTime get _displayDate => _widgetDate ?? DateTime.now();
+  DateTime get _displayDate => _widgetDate ?? _now;
   bool get _displayingToday =>
-      academicCalendarDateKey(_displayDate) ==
-      academicCalendarDateKey(DateTime.now());
+      academicCalendarDateKey(_displayDate) == academicCalendarDateKey(_now);
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
   int _quoteRefreshToken = 0;
@@ -629,24 +630,40 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
   @override
   Widget build(BuildContext context) {
     final data = _scheduleData;
-
+    final background = AppTheme.pageBackground(context);
+    final now = _displayDate;
+    final appBar = AppTheme.pageAppBar(
+      context,
+      _displayingToday ? '今日' : '${now.month}月${now.day}日课表',
+      actions: [
+        if (!_displayingToday)
+          TextButton(
+            onPressed: () => setState(() => _widgetDate = null),
+            child: const Text('回到今日'),
+          ),
+      ],
+    );
     if (_loading && data == null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('今日'), centerTitle: true),
+        backgroundColor: background,
+        appBar: appBar,
         body: const Center(child: CircularProgressIndicator()),
       );
     }
 
     if (data == null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('今日'), centerTitle: true),
+        backgroundColor: background,
+        appBar: appBar,
         body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
+          padding: AppTheme.pagePadding,
           children: [
-            _EmptyState(
-              icon: Icons.event_busy_outlined,
-              title: _requiresReauthentication ? '需要重新登录' : '课表暂时不可用',
-              message: _error ?? '暂无可用的课表数据。',
+            AppGroupSurface(
+              child: _EmptyState(
+                icon: Icons.event_busy_outlined,
+                title: _requiresReauthentication ? '需要重新登录' : '课表暂时不可用',
+                message: _error ?? '暂无可用的课表数据。',
+              ),
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -676,8 +693,7 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
       );
     }
 
-    final now = _displayDate;
-    final weekDayNum = now.weekday;
+    final week = ScheduleDate.weekNumberForDate(data, now);
     final coveredToday = _isTodayCovered(data);
     final resolvedToday = _academicCalendar == null
         ? null
@@ -699,38 +715,27 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
             (coveredToday || resolvedToday?.isTeachingDay == true));
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(_displayingToday ? '今日' : '${now.month}月${now.day}日课表'),
-        centerTitle: true,
-        actions: [
-          if (!_displayingToday)
-            TextButton(
-              onPressed: () => setState(() => _widgetDate = null),
-              child: const Text('回到今日'),
-            ),
-        ],
-      ),
+      backgroundColor: background,
+      appBar: appBar,
       body: RefreshIndicator(
         onRefresh: () => _loadSchedule(forceRefresh: true),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 112),
+          padding: AppTheme.pagePadding,
           children: [
             _DateSummary(
               dateText:
-                  '${now.month}月${now.day}日 · ${_weekDayLabel(weekDayNum)}',
+                  '${now.month}月${now.day}日 ${_weekDayLabel(now.weekday)}',
               termText: data.yearTerm?.trim().isNotEmpty == true
                   ? data.yearTerm!.trim()
                   : '当前学期',
-              weekText: ScheduleDate.weekNumberForDate(data, now) != null
-                  ? '第${ScheduleDate.weekNumberForDate(data, now)}周'
-                  : '本周',
+              weekText: week == null ? '本周' : '第$week周',
               freshnessText: _freshnessText,
             ),
             if (!calendarHoliday &&
                 !calendarMissingSource &&
                 resolvedToday?.isTeachingDay == true) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: AppTheme.groupSpacing),
               _InfoBanner(
                 icon: Icons.event_available_outlined,
                 message: [
@@ -740,16 +745,19 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
               ),
             ],
             if (moment != null) ...[
-              const SizedBox(height: 24),
+              const SizedBox(height: AppTheme.groupSpacing),
               _NowNextCard(
                 moment: moment,
+                time:
+                    _timeRangeLabel(moment.event) ??
+                    _sessionLabel(moment.event),
                 onTap: moment.kind == _CourseMomentKind.finished
                     ? null
                     : () => _openEventDetails(moment.event),
               ),
             ],
             if (_error != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: AppTheme.groupSpacing),
               _InfoBanner(
                 icon: _requiresReauthentication
                     ? Icons.login_outlined
@@ -765,62 +773,46 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
                     : () => _loadSchedule(forceRefresh: true),
               ),
             ],
-            const SizedBox(height: 24),
-            Row(
+            const SizedBox(height: AppTheme.groupSpacing),
+            AppGroup(
+              title: _displayingToday ? '今日课程' : '当日课程',
+              caption: hasCourseCount ? '${events.length}项安排' : null,
               children: [
-                Expanded(
-                  child: Text(
-                    _displayingToday ? '今日课程' : '当日课程',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                if (hasCourseCount)
-                  Text(
-                    '${events.length}项安排',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
+                if (calendarHoliday)
+                  _EmptyState(
+                    icon: Icons.event_busy_outlined,
+                    title: _displayingToday ? '今日放假' : '当日放假',
+                    message: resolvedToday!.label.isEmpty
+                        ? '当天没有课程安排。'
+                        : '${resolvedToday.label}，当天没有课程安排。',
+                  )
+                else if (calendarMissingSource)
+                  _EmptyState(
+                    icon: Icons.sync_problem_outlined,
+                    title: '调休课表尚未加载',
+                    message: [
+                      if (resolvedToday!.label.isNotEmpty) resolvedToday.label,
+                      if (resolvedToday.scheduleDate != null)
+                        '按原课表${academicCalendarDateKey(resolvedToday.scheduleDate!)}上课',
+                      '请下拉刷新后重试。',
+                    ].join(' · '),
+                  )
+                else if (!coveredToday && resolvedToday?.isTeachingDay != true)
+                  const _EmptyState(
+                    icon: Icons.event_note_outlined,
+                    title: '当前不在教学周',
+                    message: '当天不在已加载课表对应的教学周范围内。',
+                  )
+                else if (events.isEmpty)
+                  _EmptyState(
+                    icon: Icons.free_breakfast_outlined,
+                    title: _displayingToday ? '今天没课' : '当天没课',
+                  )
+                else
+                  for (final (index, event) in events.indexed)
+                    _buildEventRow(event, index),
               ],
             ),
-            const SizedBox(height: 12),
-            if (calendarHoliday)
-              _EmptyState(
-                icon: Icons.event_busy_outlined,
-                title: _displayingToday ? '今日放假' : '当日放假',
-                message: resolvedToday!.label.isEmpty
-                    ? '当天没有课程安排。'
-                    : '${resolvedToday.label}，当天没有课程安排。',
-              )
-            else if (calendarMissingSource)
-              _EmptyState(
-                icon: Icons.sync_problem_outlined,
-                title: '调休课表尚未加载',
-                message: [
-                  if (resolvedToday!.label.isNotEmpty) resolvedToday.label,
-                  if (resolvedToday.scheduleDate != null)
-                    '按原课表${academicCalendarDateKey(resolvedToday.scheduleDate!)}上课',
-                  '请下拉刷新后重试。',
-                ].join(' · '),
-              )
-            else if (!coveredToday && resolvedToday?.isTeachingDay != true)
-              const _EmptyState(
-                icon: Icons.event_note_outlined,
-                title: '当前不在教学周',
-                message: '当天不在已加载课表对应的教学周范围内。',
-              )
-            else if (events.isEmpty)
-              _EmptyState(
-                icon: Icons.free_breakfast_outlined,
-                title: _displayingToday ? '今天没课' : '当天没课',
-              )
-            else
-              ...events.indexed.expand(
-                (entry) => [
-                  if (entry.$1 > 0) const SizedBox(height: 12),
-                  _buildEventCard(context, entry.$2),
-                ],
-              ),
             DailyQuoteCard(
               key: const ValueKey('today_daily_quote'),
               active: widget.isActive,
@@ -840,85 +832,80 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
     );
   }
 
-  Widget _buildEventCard(BuildContext context, EventItem event) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final timeRange = _timeRangeLabel(event);
-    final sessionLabel = _sessionLabel(event);
-    final location = (event.address ?? '').trim();
-    final teacher = (event.memberName ?? '').trim();
-    final note = (event.note ?? '').trim();
+  Widget _buildEventRow(EventItem event, int index) {
+    final time = _timeRangeLabel(event) ?? _sessionLabel(event);
     final name = (event.eventName ?? '').trim();
 
-    return Card(
-      margin: EdgeInsets.zero,
-      elevation: 0,
-      color: colors.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-      ),
-      clipBehavior: Clip.antiAlias,
+    return _TodayCourseRow(
+      accentColor: index.isEven ? Colors.blue : Colors.deepPurple,
+      title: name.isEmpty ? '未命名课程' : name,
+      location: (event.address ?? '').trim(),
+      note: (event.note ?? '').trim(),
+      time: time,
+      onTap: () => _openEventDetails(event),
+    );
+  }
+}
+
+class _TodayCourseRow extends StatelessWidget {
+  const _TodayCourseRow({
+    required this.accentColor,
+    required this.title,
+    required this.location,
+    required this.note,
+    required this.time,
+    required this.onTap,
+  });
+
+  final Color accentColor;
+  final String title;
+  final String location;
+  final String note;
+  final String time;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Semantics(
+      button: true,
       child: InkWell(
-        onTap: () => _openEventDetails(event),
+        onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+          child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                name.isEmpty ? '未命名课程' : name,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              if (sessionLabel.isNotEmpty || timeRange != null) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 4,
+              AppGroupIcon(icon: Icons.menu_book_outlined, color: accentColor),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (sessionLabel.isNotEmpty)
+                    Text(
+                      title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (location.isNotEmpty || time.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      _CoursePlaceAndTime(location: location, time: time),
+                    ],
+                    if (note.isNotEmpty) ...[
+                      const SizedBox(height: 4),
                       Text(
-                        sessionLabel,
-                        style: theme.textTheme.bodyMedium?.copyWith(
+                        note,
+                        style: theme.textTheme.bodySmall?.copyWith(
                           color: colors.onSurfaceVariant,
                         ),
                       ),
-                    if (timeRange != null)
-                      Text(
-                        timeRange,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
+                    ],
                   ],
                 ),
-              ],
-              if (location.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                _CourseMetadata(
-                  icon: Icons.location_on_outlined,
-                  label: '地点',
-                  text: location,
-                ),
-              ],
-              if (teacher.isNotEmpty) ...[
-                SizedBox(height: location.isNotEmpty ? 8 : 12),
-                _CourseMetadata(
-                  icon: Icons.person_outline,
-                  label: '教师',
-                  text: teacher,
-                ),
-              ],
-              if (note.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  note,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
+              ),
             ],
           ),
         ),
@@ -927,37 +914,39 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
   }
 }
 
-class _CourseMetadata extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String text;
+class _CoursePlaceAndTime extends StatelessWidget {
+  const _CoursePlaceAndTime({required this.location, required this.time});
 
-  const _CourseMetadata({
-    required this.icon,
-    required this.label,
-    required this.text,
-  });
+  final String location;
+  final String time;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = theme.colorScheme.onSurfaceVariant;
-    return Semantics(
-      label: '$label：$text',
-      excludeSemantics: true,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 18, color: color),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              text,
-              style: theme.textTheme.bodyMedium?.copyWith(color: color),
+    final colors = theme.colorScheme;
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 10,
+      runSpacing: 4,
+      children: [
+        if (location.isNotEmpty)
+          Text(
+            location,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.onSurfaceVariant,
             ),
           ),
-        ],
-      ),
+        if (time.isNotEmpty)
+          Text(
+            time,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.onSurface,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
+            ),
+          ),
+      ],
     );
   }
 }
@@ -978,17 +967,29 @@ class _DateSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final secondaryStyle = theme.textTheme.bodySmall?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final dateStyle = theme.textTheme.bodyMedium?.copyWith(color: muted);
+    final metadataStyle = theme.textTheme.bodySmall?.copyWith(color: muted);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(dateText, style: theme.textTheme.titleLarge),
-        const SizedBox(height: 8),
-        Text('$termText · $weekText', style: secondaryStyle),
-        const SizedBox(height: 4),
-        Text(freshnessText, style: secondaryStyle),
+        Wrap(
+          spacing: 8,
+          runSpacing: 2,
+          children: [
+            Text(dateText, style: dateStyle),
+            Text(weekText, style: dateStyle),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Wrap(
+          spacing: 8,
+          runSpacing: 2,
+          children: [
+            Text(termText, style: metadataStyle),
+            Text(freshnessText, style: metadataStyle),
+          ],
+        ),
       ],
     );
   }
@@ -1011,41 +1012,37 @@ class _InfoBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(AppTheme.controlRadius),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 20, color: colors.onSurfaceVariant),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  message,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-                if (actionLabel != null) ...[
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: onAction,
-                      child: Text(actionLabel!),
+    return AppGroupSurface(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AppGroupIcon(icon: icon),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    message,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
+                  if (actionLabel case final label?)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton(
+                        onPressed: onAction,
+                        child: Text(label),
+                      ),
+                    ),
                 ],
-              ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1062,28 +1059,32 @@ class _EmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = theme.colorScheme.onSurfaceVariant;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            Icon(icon, size: 40, color: color),
-            const SizedBox(height: 12),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleMedium?.copyWith(color: color),
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppGroupIcon(icon: icon),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (message case final description?)
+                  Text(
+                    description,
+                    style: theme.textTheme.bodyMedium?.copyWith(color: color),
+                  ),
+              ],
             ),
-            if (message != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                message!,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(color: color),
-              ),
-            ],
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1105,10 +1106,10 @@ class _CourseMoment {
 
 class _NowNextCard extends StatelessWidget {
   final _CourseMoment moment;
-
+  final String time;
   final VoidCallback? onTap;
 
-  const _NowNextCard({required this.moment, this.onTap});
+  const _NowNextCard({required this.moment, required this.time, this.onTap});
 
   String get _title => switch (moment.kind) {
     _CourseMomentKind.ongoing => '正在上课',
@@ -1127,14 +1128,21 @@ class _NowNextCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final finished = moment.kind == _CourseMomentKind.finished;
-    final foreground = finished
-        ? colors.onSurfaceVariant
-        : colors.onPrimaryContainer;
     final name = (moment.event.eventName ?? '').trim();
     final location = (moment.event.address ?? '').trim();
-    final countdownStyle = theme.textTheme.titleMedium?.copyWith(
-      color: foreground,
+    final labelStyle = theme.textTheme.labelLarge?.copyWith(
+      color: finished ? colors.onSurfaceVariant : colors.primary,
       fontWeight: FontWeight.w600,
+    );
+    final focusSurface = Color.alphaBlend(
+      colors.primaryContainer.withValues(
+        alpha: theme.brightness == Brightness.dark ? 0.66 : 0.42,
+      ),
+      AppTheme.groupSurface(context),
+    );
+    final countdownSurface = Color.alphaBlend(
+      colors.primaryContainer.withValues(alpha: 0.55),
+      focusSurface,
     );
     return Semantics(
       key: const ValueKey('today-course-moment'),
@@ -1142,62 +1150,60 @@ class _NowNextCard extends StatelessWidget {
       button: onTap != null,
       hint: onTap == null ? null : '查看课程详情',
       onTap: onTap,
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        margin: EdgeInsets.zero,
-        elevation: 0,
-        color: finished ? colors.surfaceContainerLow : colors.primaryContainer,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        ),
+      child: AppGroupSurface(
+        color: finished ? null : focusSurface,
         child: InkWell(
           onTap: onTap,
           excludeFromSemantics: true,
-          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  _title,
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: foreground,
-                  ),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    Text(_title, style: labelStyle),
+                    if (!finished)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: countdownSurface,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          child: Text(
+                            moment.kind == _CourseMomentKind.ongoing
+                                ? '距离下课 $_countdownDuration'
+                                : '$_countdownDuration后开始',
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: colors.onPrimaryContainer,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-                if (finished) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    '辛苦了',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: foreground,
-                    ),
-                  ),
-                ] else ...[
+                if (!finished) ...[
                   const SizedBox(height: 8),
                   Text(
                     name.isEmpty ? '未命名课程' : name,
                     style: theme.textTheme.titleLarge?.copyWith(
-                      color: foreground,
+                      fontSize: 24,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  if (location.isNotEmpty) ...[
+                  if (location.isNotEmpty || time.isNotEmpty) ...[
                     const SizedBox(height: 8),
-                    Text(
-                      location,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: foreground,
-                      ),
-                    ),
+                    _CoursePlaceAndTime(location: location, time: time),
                   ],
-                  const SizedBox(height: 16),
-                  Text(
-                    moment.kind == _CourseMomentKind.ongoing
-                        ? '距离下课 $_countdownDuration'
-                        : '$_countdownDuration 后开始',
-                    style: countdownStyle,
-                  ),
                 ],
               ],
             ),

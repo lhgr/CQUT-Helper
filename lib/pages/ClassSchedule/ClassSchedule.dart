@@ -30,6 +30,7 @@ import 'package:cqut_helper/pages/ClassSchedule/custom_course_editor_page.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/term_picker_sheet.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/week_picker_sheet.dart';
 import 'package:cqut_helper/pages/Settings/app_settings_page.dart';
+import 'package:cqut_helper/pages/Settings/settings_schedule_scope.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:cqut_helper/manager/schedule_update_intents.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,14 +43,9 @@ part 'class_schedule_updates.dart';
 part 'class_schedule_navigation.dart';
 
 class ClassscheduleView extends StatefulWidget {
-  final double floatingActionButtonBottomOffset;
   final ScheduleController? controller;
 
-  const ClassscheduleView({
-    super.key,
-    this.floatingActionButtonBottomOffset = 0,
-    this.controller,
-  }) : assert(floatingActionButtonBottomOffset >= 0);
+  const ClassscheduleView({super.key, this.controller});
 
   @override
   State<ClassscheduleView> createState() => _ClassscheduleViewState();
@@ -127,6 +123,9 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
     );
     ScheduleCustomizationManager.instance.addListener(_onCustomizationChanged);
     ScheduleSettingsManager.settingsEpoch.addListener(_onSettingsChanged);
+    ScheduleSettingsManager.displayOptionsEpoch.addListener(
+      _onDisplayOptionsChanged,
+    );
     AcademicCalendarManager.instance.epoch.addListener(
       _onAcademicCalendarChanged,
     );
@@ -153,6 +152,9 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
       _onCustomizationChanged,
     );
     ScheduleSettingsManager.settingsEpoch.removeListener(_onSettingsChanged);
+    ScheduleSettingsManager.displayOptionsEpoch.removeListener(
+      _onDisplayOptionsChanged,
+    );
     AcademicCalendarManager.instance.epoch.removeListener(
       _onAcademicCalendarChanged,
     );
@@ -286,6 +288,8 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
     }
   }
 
+  void _onDisplayOptionsChanged() => _setState(() {});
+
   void _onAcademicCalendarChanged() {
     final term = (_currentScheduleData?.yearTerm ?? '').trim();
     if (term.isEmpty) return;
@@ -321,7 +325,10 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
       return;
     }
     setState(() => _academicCalendar = cached);
-    if (cached != null) unawaited(_ensureCalendarSourceWeeks(cached));
+    final current = _currentScheduleData;
+    if (cached != null && current != null) {
+      unawaited(_ensureCalendarSourceWeeks(cached, current));
+    }
     if (checkDue) {
       unawaited(manager.refreshIfDue(term, trigger: 'schedule_page_load'));
     }
@@ -329,16 +336,20 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
 
   Future<void> _ensureCalendarSourceWeeks(
     AcademicCalendarSnapshot calendar,
+    ScheduleData current,
   ) async {
-    final current = _currentScheduleData;
-    if (current == null) return;
     final currentRange = ScheduleDate.tryExtractWeekRange(
       current.weekDayList,
       reference: DateTime.now(),
     );
     final currentWeek = int.tryParse((current.weekNum ?? '').trim());
     final term = (current.yearTerm ?? '').trim();
-    if (currentRange == null || currentWeek == null || term.isEmpty) return;
+    if (currentRange == null ||
+        currentWeek == null ||
+        calendar.yearTerm != term) {
+      return;
+    }
+    final account = _controller.userId;
     final needed = <int>{};
     for (final day in calendar.days) {
       if (!day.isTeachingDay || day.scheduleDate == null) continue;
@@ -351,16 +362,20 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
       final sourceWeek = (delta / 7).floor();
       needed.add(currentWeek + sourceWeek);
     }
+    var changed = false;
     for (final week in needed) {
       if (_weekCache.containsKey(week)) continue;
-      await _controller.ensureWeekLoaded(
+      final loaded = await _controller.ensureWeekLoaded(
         week.toString(),
         term,
         updateLastViewed: false,
       );
-      if (!mounted) return;
+      if (!mounted || _currentTerm != term || _controller.userId != account) {
+        return;
+      }
+      changed |= loaded;
     }
-    if (mounted) setState(() {});
+    if (changed) setState(() {});
   }
 
   @override
@@ -382,10 +397,16 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
     final hasBackground = ScheduleBackground.hasImage(
       _settingsManager.layoutSettings,
     );
+    final chromeColor = hasBackground ? Colors.transparent : null;
     if (_currentScheduleData == null &&
         (_locationLoading || _locationError != null)) {
       return Scaffold(
-        appBar: AppBar(title: const Text('课表'), centerTitle: true),
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          title: const Text('课表'),
+          centerTitle: true,
+          backgroundColor: chromeColor,
+        ),
         body: Center(
           child: SingleChildScrollView(child: _buildLocationNotice()),
         ),
@@ -397,7 +418,7 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
         appBar: AppBar(
           title: const Text("课表"),
           centerTitle: true,
-          backgroundColor: hasBackground ? Colors.transparent : null,
+          backgroundColor: chromeColor,
           surfaceTintColor: Colors.transparent,
         ),
         body: const Center(child: CircularProgressIndicator()),
@@ -410,7 +431,7 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
         appBar: AppBar(
           title: const Text("课表"),
           centerTitle: true,
-          backgroundColor: hasBackground ? Colors.transparent : null,
+          backgroundColor: chromeColor,
           surfaceTintColor: Colors.transparent,
         ),
         body: Center(
@@ -458,7 +479,7 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
         appBar: AppBar(
           title: const Text("课表"),
           centerTitle: true,
-          backgroundColor: hasBackground ? Colors.transparent : null,
+          backgroundColor: chromeColor,
           surfaceTintColor: Colors.transparent,
         ),
         body: const Center(child: CircularProgressIndicator()),
@@ -488,7 +509,6 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
             ? ScheduleReturnWeekButton(
                 onPressed: _returnToCurrentWeek,
                 transparentBackground: hasBackground,
-                bottomOffset: widget.floatingActionButtonBottomOffset,
               )
             : null,
         appBar: ScheduleAppBar(
@@ -521,6 +541,10 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
           onTermPicker: _showTermPickerSheet,
           onAddCourse: _openCustomCourseEditor,
           onExportIcs: _exportIcs,
+          settingsScope: SettingsScheduleScope(
+            userId: _controller.userId ?? '',
+            yearTerm: _currentScheduleData?.yearTerm ?? '',
+          ),
           transparentBackground: hasBackground,
         ),
         body: Column(
@@ -562,7 +586,7 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
                   if (term != null) _ensureWeekLoaded(week, term);
                 },
                 todayDate: todayDate,
-                showWeekend: _settingsManager.showWeekend,
+                weekendMode: _settingsManager.weekendMode,
                 weekendNoticeDismissed:
                     _settingsManager.weekendMakeupNoticeDismissed,
                 onDismissWeekendNotice: _dismissWeekendMakeupNotice,
@@ -570,10 +594,12 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
                 onBoundaryMessage: _showBoundaryMessage,
                 currentWeekIndex: _currentWeekIndex,
                 timeInfoList: _controller.timeInfoList,
-                showTimeLabels: _settingsManager.timeInfoEnabled,
+                showTimeLabels: _settingsManager.displayOptionEnabled(
+                  ScheduleDisplayOption.periodTime,
+                ),
                 exams: ExamRepository.instance.exams,
                 onRestoreExamTimeAxis: () => unawaited(_restoreExamTimeAxis()),
-                layoutSettings: _settingsManager.layoutSettings,
+                layoutSettings: _settingsManager.displayLayoutSettings,
                 resolveCourseDetailEvents: _resolveCourseDetailEvents,
                 onEditCourse: _editCourse,
                 onDeleteCourse: _deleteCustomCourse,

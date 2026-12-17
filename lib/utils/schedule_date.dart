@@ -3,6 +3,21 @@ import 'package:cqut_helper/model/class_schedule_model.dart';
 typedef DateRange = ({DateTime start, DateTime end});
 
 class ScheduleDate {
+  static String weekdayLabel(String? value, {String fallback = '未知'}) {
+    final short = (value ?? '').trim().replaceFirst(RegExp(r'^(星期|周)'), '');
+    final weekday = switch (short) {
+      '1' || '一' => '一',
+      '2' || '二' => '二',
+      '3' || '三' => '三',
+      '4' || '四' => '四',
+      '5' || '五' => '五',
+      '6' || '六' => '六',
+      '7' || '日' || '天' => '日',
+      _ => null,
+    };
+    return weekday == null ? fallback : '周$weekday';
+  }
+
   static DateTime? tryParseWeekDate(String? input, {DateTime? reference}) {
     if (input == null) return null;
     final raw = input.trim();

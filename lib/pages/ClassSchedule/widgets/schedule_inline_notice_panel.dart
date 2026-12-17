@@ -1,4 +1,5 @@
 import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
@@ -54,6 +55,7 @@ class _ScheduleInlineNoticePanelState extends State<ScheduleInlineNoticePanel> {
         context: context,
         useSafeArea: true,
         isScrollControlled: true,
+        backgroundColor: AppTheme.pageBackground(context),
         builder: (sheetContext) => ValueListenableBuilder<List<String>>(
           valueListenable: notifier,
           builder: (context, notices, _) {
@@ -82,7 +84,7 @@ class _ScheduleInlineNoticePanelState extends State<ScheduleInlineNoticePanel> {
                         Expanded(
                           child: Text(
                             '调课通知',
-                            style: theme.textTheme.titleMedium,
+                            style: theme.textTheme.titleLarge,
                           ),
                         ),
                         IconButton(
@@ -96,46 +98,52 @@ class _ScheduleInlineNoticePanelState extends State<ScheduleInlineNoticePanel> {
                       child: ListView.separated(
                         shrinkWrap: true,
                         itemCount: notices.length,
-                        separatorBuilder: (_, _) => const Divider(height: 16),
-                        itemBuilder: (context, index) => Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 8,
-                                ),
-                                child: Text.rich(
-                                  TextSpan(
-                                    children: _buildNoticeSpans(notices[index]),
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) => AppGroupSurface(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 12),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 8,
+                                    ),
+                                    child: Text.rich(
+                                      TextSpan(
+                                        children: _buildNoticeSpans(
+                                          notices[index],
+                                        ),
+                                      ),
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(height: 1.4),
+                                    ),
                                   ),
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    height: 1.4,
-                                  ),
                                 ),
-                              ),
+                                IconButton(
+                                  tooltip: '关闭此通知',
+                                  icon: const Icon(Icons.close, size: 20),
+                                  onPressed: () {
+                                    if (!mounted) return;
+                                    // Never apply a stale row index to a replaced parent list.
+                                    if (!listEquals(notices, notifier.value) ||
+                                        !listEquals(notices, widget.notices)) {
+                                      _syncSheet();
+                                      return;
+                                    }
+                                    if (notices.length == 1) {
+                                      Navigator.of(sheetContext).pop();
+                                    }
+                                    notifier.value = List<String>.of(notices)
+                                      ..removeAt(index);
+                                    widget.onDismissOne(index);
+                                    _syncSheet();
+                                  },
+                                ),
+                              ],
                             ),
-                            IconButton(
-                              tooltip: '关闭此通知',
-                              icon: const Icon(Icons.close, size: 20),
-                              onPressed: () {
-                                if (!mounted) return;
-                                // Never apply a stale row index to a replaced parent list.
-                                if (!listEquals(notices, notifier.value) ||
-                                    !listEquals(notices, widget.notices)) {
-                                  _syncSheet();
-                                  return;
-                                }
-                                if (notices.length == 1) {
-                                  Navigator.of(sheetContext).pop();
-                                }
-                                notifier.value = List<String>.of(notices)
-                                  ..removeAt(index);
-                                widget.onDismissOne(index);
-                                _syncSheet();
-                              },
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -171,10 +179,7 @@ class _ScheduleInlineNoticePanelState extends State<ScheduleInlineNoticePanel> {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      child: Material(
-        color: theme.colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(AppTheme.controlRadius),
-        clipBehavior: Clip.antiAlias,
+      child: AppGroupSurface(
         child: Semantics(
           button: true,
           hint: '查看调课通知',
@@ -190,8 +195,8 @@ class _ScheduleInlineNoticePanelState extends State<ScheduleInlineNoticePanel> {
                 ),
                 child: Row(
                   children: [
-                    Icon(
-                      Icons.campaign_outlined,
+                    AppGroupIcon(
+                      icon: Icons.campaign_outlined,
                       color: theme.colorScheme.primary,
                     ),
                     const SizedBox(width: 8),

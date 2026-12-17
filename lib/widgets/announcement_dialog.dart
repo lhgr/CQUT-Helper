@@ -1,4 +1,5 @@
 import 'package:cqut_helper/model/announcement_model.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/widgets/release_notes_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -64,6 +65,8 @@ class _AnnouncementDialogState extends State<AnnouncementDialog> {
         constraints: const BoxConstraints(maxWidth: 560),
         scrollable: true,
         title: Text(item.title),
+        actionsOverflowButtonSpacing: 8,
+        actionsPadding: AppTheme.pagePadding.copyWith(top: 12),
         content: ReleaseNotesMarkdown(
           data: item.contentMarkdown,
           onTapLink: (href) => _openLink(context, href),

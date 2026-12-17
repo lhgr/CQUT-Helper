@@ -1,3 +1,4 @@
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 class MineUserInfoCard extends StatelessWidget {
@@ -14,11 +15,14 @@ class MineUserInfoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final initial = realName.isNotEmpty
         ? String.fromCharCode(realName.runes.first)
         : '?';
-    final initialStyle = Theme.of(context).textTheme.titleLarge
-        ?.copyWith(color: Theme.of(context).colorScheme.onPrimary);
+    final initialStyle = theme.textTheme.titleLarge?.copyWith(
+      color: colors.onPrimaryContainer,
+    );
     final initialMetrics = TextPainter(
       text: TextSpan(
         text: initial,
@@ -33,55 +37,37 @@ class MineUserInfoCard extends StatelessWidget {
         : initialMetrics.height;
     final avatarSize = (initialSize + 16).clamp(52.0, double.infinity);
     initialMetrics.dispose();
-    return Card(
-      elevation: 0,
+    final detailsStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
+    return AppGroupSurface(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
+        child: Row(
           children: [
-            Row(
-              children: [
-                Container(
-                  width: avatarSize,
-                  height: avatarSize,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  child: Center(child: Text(initial, style: initialStyle)),
+            ExcludeSemantics(
+              child: Container(
+                width: avatarSize,
+                height: avatarSize,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: colors.primaryContainer,
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        realName,
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      SizedBox(height: 4),
-                      Text(
-                        "学号：$username",
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      if (campusName.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          campusName,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                              ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
+                child: Center(child: Text(initial, style: initialStyle)),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(realName, style: theme.textTheme.titleLarge),
+                  const SizedBox(height: 4),
+                  Text('学号：$username', style: detailsStyle),
+                  if (campusName.isNotEmpty)
+                    Text(campusName, style: detailsStyle),
+                ],
+              ),
             ),
           ],
         ),

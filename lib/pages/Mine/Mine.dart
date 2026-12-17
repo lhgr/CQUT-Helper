@@ -2,7 +2,9 @@ import 'package:cqut_helper/api/api_service.dart';
 import 'package:cqut_helper/manager/cache_cleanup_manager.dart';
 import 'package:cqut_helper/manager/schedule_refresh_state.dart';
 import 'package:cqut_helper/pages/Login/Login.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'mine_menu_section.dart';
@@ -114,7 +116,7 @@ class _MineViewState extends State<MineView> {
     }
   }
 
-  Widget _buildLoadFeedback({required bool hasSavedInfo}) => Card(
+  Widget _buildLoadFeedback({required bool hasSavedInfo}) => AppGroupSurface(
     child: Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -149,21 +151,24 @@ class _MineViewState extends State<MineView> {
   @override
   Widget build(BuildContext context) {
     final user = MineUserInfoViewModel.fromApi(_userInfo);
+    final background = AppTheme.pageBackground(context);
 
     return Scaffold(
-      appBar: AppBar(title: Text("我的"), centerTitle: true),
+      backgroundColor: background,
+      appBar: AppTheme.pageAppBar(context, '我的'),
       body: RefreshIndicator(
         onRefresh: () => _loadUserInfo(forceRefresh: true),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: AppTheme.pagePadding,
           children: [
             _buildProfileSection(user),
             if (_error != null && _userInfo != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: AppTheme.groupSpacing),
               _buildLoadFeedback(hasSavedInfo: true),
             ],
             const MineOptionalFeaturesCard(),
-            const SizedBox(height: 24),
+            const SizedBox(height: AppTheme.groupSpacing),
             const MineMenuSection(),
           ],
         ),
@@ -173,7 +178,7 @@ class _MineViewState extends State<MineView> {
 
   Widget _buildProfileSection(MineUserInfoViewModel user) {
     if (_loading && _userInfo == null) {
-      return const Card(
+      return const AppGroupSurface(
         child: Padding(
           padding: EdgeInsets.all(32),
           child: Center(child: CircularProgressIndicator()),

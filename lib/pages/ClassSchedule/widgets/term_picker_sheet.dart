@@ -1,5 +1,6 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:cqut_helper/model/class_schedule_model.dart';
+import 'package:cqut_helper/widgets/app_select_field.dart';
+import 'package:material_ui/material_ui.dart';
 
 void showTermPicker({
   required BuildContext context,
@@ -7,59 +8,24 @@ void showTermPicker({
   required String? actualCurrentTermStr,
   required Function(String) onTermSelected,
 }) {
-  if (currentScheduleData?.yearTermList == null) return;
-  final scheduleData = currentScheduleData!;
-
-  showModalBottomSheet(
+  final terms = currentScheduleData?.yearTermList;
+  if (terms == null) return;
+  showAppSelectOptions(
     context: context,
-    builder: (BuildContext context) {
-      return SizedBox(
-        height: 300,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '选择学期',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-            ),
-            Expanded(
-              child: ListView.builder(
-                itemCount: scheduleData.yearTermList!.length,
-                itemBuilder: (context, index) {
-                  final term = scheduleData.yearTermList![index];
-                  final isCurrentTerm = term == actualCurrentTermStr;
-                  return ListTile(
-                    title: Text(
-                      "$term${isCurrentTerm ? ' (当前学期)' : ''}",
-                      textAlign: TextAlign.start,
-                      style: isCurrentTerm
-                          ? Theme.of(context).textTheme.bodyLarge
-                                ?.copyWith(fontWeight: FontWeight.w600)
-                          : null,
-                    ),
-                    selectedTileColor: Theme.of(context)
-                        .colorScheme
-                        .secondaryContainer,
-                    selectedColor: Theme.of(context)
-                        .colorScheme
-                        .onSecondaryContainer,
-                    onTap: () {
-                      Navigator.pop(context);
-                      onTermSelected(term);
-                    },
-                    selected: term == scheduleData.yearTerm,
-                  );
-                },
-              ),
-            ),
-          ],
+    title: '选择学期',
+    value: currentScheduleData?.yearTerm,
+    revealSelection: true,
+    options: [
+      for (final term in terms)
+        AppSelectOption(
+          value: term,
+          label: term,
+          description: term == actualCurrentTermStr ? '当前学期' : null,
+          icon: Icons.calendar_month_outlined,
         ),
-      );
+    ],
+    onSelected: (term) {
+      if (term != null) onTermSelected(term);
     },
   );
 }

@@ -190,7 +190,7 @@ void main() {
         examsEnabled: true,
       );
       expect(ScheduleSettingsManager.settingsEpoch.value, before + 1);
-      await manager.save(showWeekend: true, timeInfoEnabled: false);
+      await manager.setDisplayOption(ScheduleDisplayOption.periodTime, false);
       final settings = await ScheduleSettingsManager.loadQueryServiceSettings();
       expect(settings.baseUrl, baseUrl);
       expect(settings.canQueryNotices, isFalse);
@@ -239,10 +239,34 @@ void main() {
     await manager.load();
     final before = ScheduleSettingsManager.settingsEpoch.value;
 
-    await manager.save(showWeekend: true, timeInfoEnabled: true);
+    await manager.setWeekendMode(ScheduleWeekendMode.alwaysShow);
 
     expect(ScheduleSettingsManager.settingsEpoch.value, before + 1);
   });
+
+  for (final (legacy, expected) in <(bool?, ScheduleWeekendMode)>[
+    (true, ScheduleWeekendMode.alwaysShow),
+    (false, ScheduleWeekendMode.automatic),
+    (null, ScheduleWeekendMode.automatic),
+  ]) {
+    test('旧周末设置 $legacy 恢复为 ${expected.name} 并能保存三态', () async {
+      SharedPreferences.setMockInitialValues({
+        ScheduleSettingsManager.legacyShowWeekendKey: ?legacy,
+      });
+      final manager = ScheduleSettingsManager();
+      await manager.loadDisplayOptions();
+      expect(manager.weekendMode, expected);
+      await manager.setWeekendMode(ScheduleWeekendMode.alwaysHide);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.containsKey(ScheduleSettingsManager.legacyShowWeekendKey),
+        isFalse,
+      );
+      final reopened = ScheduleSettingsManager();
+      await reopened.load();
+      expect(reopened.weekendMode, ScheduleWeekendMode.alwaysHide);
+    });
+  }
 
   test('课表布局设置会持久化并限制异常数值', () async {
     SharedPreferences.setMockInitialValues({});

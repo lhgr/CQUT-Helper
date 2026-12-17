@@ -15,6 +15,7 @@ class _Repository extends ExamRepository {
   @override
   bool enabled = true;
   int refreshCalls = 0;
+  bool readQuerySettings = false;
   ExamSnapshot? data;
   Completer<ExamSnapshot?>? pending;
   @override
@@ -22,7 +23,14 @@ class _Repository extends ExamRepository {
   @override
   List<ExamRecord> get exams => data?.exams ?? const [];
   @override
-  Future<ExamSnapshot?> load() async => null;
+  Future<ExamSnapshot?> load() async {
+    if (readQuerySettings) {
+      enabled = (await ScheduleSettingsManager.loadQueryServiceSettings())
+          .canQueryExams;
+    }
+    return null;
+  }
+
   @override
   Future<ExamSnapshot?> refresh({bool force = false}) async {
     refreshCalls++;
@@ -31,11 +39,14 @@ class _Repository extends ExamRepository {
 }
 
 void main() {
-  testWidgets('exams stay disabled and guide users to query settings', (
+  testWidgets('exams settings open at exams and refresh on return', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({'account': 'student'});
-    final repo = _Repository()..enabled = false;
+    SharedPreferences.setMockInitialValues({
+      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
+          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
+    });
+    final repo = _Repository()..readQuerySettings = true;
     await tester.pumpWidget(MaterialApp(home: ExamsPage(repository: repo)));
     await tester.pumpAndSettle();
 
@@ -44,6 +55,18 @@ void main() {
     await tester.tap(find.text('前往教务查询服务'));
     await tester.pumpAndSettle();
     expect(find.byType(QueryServiceSettingsPage), findsOneWidget);
+    final exams = find.widgetWithText(SwitchListTile, '考试安排');
+    final notices = find.widgetWithText(SwitchListTile, '调课通知增强');
+    expect(
+      tester.getTopLeft(exams).dy,
+      lessThan(tester.getTopLeft(notices).dy),
+    );
+    await tester.tap(exams);
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(repo.refreshCalls, 1);
+    expect(find.text('暂无考试安排'), findsOneWidget);
   });
 
   testWidgets('first query stays loading until the refresh completes', (

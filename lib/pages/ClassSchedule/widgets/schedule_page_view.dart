@@ -23,7 +23,7 @@ class SchedulePageView extends StatefulWidget {
   final Set<int> failedWeeks;
   final ValueChanged<String>? onRetryWeek;
   final DateTime todayDate;
-  final bool showWeekend;
+  final ScheduleWeekendMode weekendMode;
   final bool weekendNoticeDismissed;
   final VoidCallback onDismissWeekendNotice;
   final AcademicCalendarSnapshot? academicCalendar;
@@ -52,7 +52,7 @@ class SchedulePageView extends StatefulWidget {
     this.failedWeeks = const {},
     this.onRetryWeek,
     required this.todayDate,
-    required this.showWeekend,
+    required this.weekendMode,
     required this.weekendNoticeDismissed,
     required this.onDismissWeekendNotice,
     this.academicCalendar,
@@ -163,10 +163,30 @@ class _SchedulePageViewState extends State<SchedulePageView> {
                               disabled: day.isHoliday,
                             ),
                       ];
-                final showMappedWeekend = resolved.values.any(
-                  (day) => day.isTeachingDay && day.actualDate.weekday >= 6,
+                final activeWeekendDays = resolved.values.where(
+                  (day) =>
+                      !day.isHoliday &&
+                      day.actualDate.weekday >= DateTime.saturday,
                 );
+                final hasWeekendMakeup = activeWeekendDays.any(
+                  (day) => day.events.any((event) => event.isMapped),
+                );
+                final hasWeekendCourses = resolved.isEmpty
+                    ? resolvedEvents.any(
+                        (event) =>
+                            _isWeekend(int.tryParse(event.weekDay ?? '')),
+                      )
+                    : activeWeekendDays.any(
+                        (day) => day.events.any((event) => !event.isMapped),
+                      );
                 final weekExams = examsInScheduleWeek(data, widget.exams);
+                final hasWeekendExams = weekExams.any(
+                  (exam) => _isWeekend(exam.schoolStartAt!.weekday),
+                );
+                final effectiveShowWeekend = widget.weekendMode.showsWeekend(
+                  hasWeekendSchedule:
+                      hasWeekendCourses || hasWeekendMakeup || hasWeekendExams,
+                );
                 final axis = ExamTimeAxis.tryCreate(
                   widget.timeInfoList,
                   sessionHeight: widget.layoutSettings.gridCellHeight,
@@ -175,13 +195,10 @@ class _SchedulePageViewState extends State<SchedulePageView> {
                     ? <ExamProjection>[]
                     : [
                         for (final exam in weekExams)
-                          axis.project(exam, exam.schoolStartAt!.weekday),
+                          if (effectiveShowWeekend ||
+                              !_isWeekend(exam.schoolStartAt!.weekday))
+                            axis.project(exam, exam.schoolStartAt!.weekday),
                       ];
-                final showExamWeekend = weekExams.any(
-                  (exam) => exam.schoolStartAt!.weekday >= 6,
-                );
-                final effectiveShowWeekend =
-                    widget.showWeekend || showMappedWeekend || showExamWeekend;
                 final baseDayCount = effectiveShowWeekend ? 7 : 5;
                 final minimumDayWidth = ScheduleHeader.minimumDayWidth(
                   context,
@@ -211,11 +228,14 @@ class _SchedulePageViewState extends State<SchedulePageView> {
                 final contentWidth =
                     SchedulePageView._timeColumnWidth + gridWidth;
 
-                final showMakeupNotice =
-                    !widget.showWeekend &&
-                    showMappedWeekend &&
-                    !widget.weekendNoticeDismissed;
-                final showExamNotice = !widget.showWeekend && showExamWeekend;
+                final showCourseNotice =
+                    !widget.weekendNoticeDismissed &&
+                    (hasWeekendCourses || hasWeekendMakeup);
+                final weekendReasons = <String>[
+                  if (showCourseNotice && hasWeekendCourses) '课程',
+                  if (showCourseNotice && hasWeekendMakeup) '补课',
+                  if (hasWeekendExams) '考试',
+                ];
                 final notices = <Widget>[
                   if (widget.exams.isNotEmpty &&
                       scheduleExamWeekStart(data) == null)
@@ -236,15 +256,12 @@ class _SchedulePageViewState extends State<SchedulePageView> {
                         _examListAction(context),
                       ],
                     ),
-                  if (showMakeupNotice || showExamNotice)
+                  if (widget.weekendMode == ScheduleWeekendMode.automatic &&
+                      weekendReasons.isNotEmpty)
                     _buildNotice(
                       context,
-                      showMakeupNotice && showExamNotice
-                          ? '本周有周末补课和考试，已临时显示周末课表'
-                          : showMakeupNotice
-                          ? '本周有周末补课，已临时显示周末课表'
-                          : '本周有周末考试，已临时显示周末',
-                      onDismiss: showMakeupNotice
+                      _weekendNotice(weekendReasons),
+                      onDismiss: showCourseNotice
                           ? widget.onDismissWeekendNotice
                           : null,
                     ),
@@ -395,6 +412,19 @@ class _SchedulePageViewState extends State<SchedulePageView> {
     );
   }
 
+  static bool _isWeekend(int? weekday) =>
+      weekday == DateTime.saturday || weekday == DateTime.sunday;
+
+  static String _weekendNotice(List<String> reasons) {
+    if (reasons.length == 1 && reasons.single == '考试') {
+      return '本周有周末考试，已临时显示周末';
+    }
+    final arrangements = reasons.length == 1
+        ? reasons.single
+        : '${reasons.take(reasons.length - 1).join('、')}和${reasons.last}';
+    return '本周有周末$arrangements，已临时显示周末课表';
+  }
+
   Widget _examListAction(BuildContext context) => TextButton(
     onPressed: () =>
         Navigator.of(context)
@@ -432,7 +462,7 @@ class _SchedulePageViewState extends State<SchedulePageView> {
           IconButton(
             onPressed: onDismiss,
             icon: const Icon(Icons.close, size: 20),
-            tooltip: '关闭全部周末补课提示',
+            tooltip: '关闭周末课程和补课提示',
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints.tightFor(width: 48, height: 48),
           ),

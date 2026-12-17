@@ -46,6 +46,8 @@ import 'package:cqut_helper/utils/course_reminder_mode.dart';
 import 'package:cqut_helper/utils/schedule_background_brightness_analyzer.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/theme/app_theme_catalog.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -668,24 +670,7 @@ void main() {
     testWidgets('notification readiness 320 2x permission $granted', (
       tester,
     ) async {
-      CourseReminderMode.debugIsAndroidOverride = true;
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(
-            const MethodChannel('cqut/course_reminders'),
-            (call) async {
-              if (call.method == 'getStatus') {
-                return <String, Object?>{
-                  'supported': true,
-                  'notificationGranted': granted,
-                  'exactAlarmGranted': true,
-                  'dndGranted': true,
-                  'batteryOptimizationIgnored': true,
-                  'autoModeActive': false,
-                };
-              }
-              return null;
-            },
-          );
+      _mockReminderPermissions(granted: granted);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(ScheduleSettingsManager.remindersEnabledKey, true);
       await prefs.setString(
@@ -804,6 +789,53 @@ void main() {
     await _capturePage(tester, 'messages-open-week-light-390');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  if (_capture) {
+    for (final (label, brightness) in [
+      ('light-390', Brightness.light),
+      ('dark-390', Brightness.dark),
+    ]) {
+      testWidgets('settings preview $label opens the redesigned menus', (
+        tester,
+      ) async {
+        await _pumpPage(tester, const MineView(), 390, brightness, 1);
+        await _capturePage(tester, 'mine-$label');
+        await tester.ensureVisible(find.text('设置'));
+        await tester.tap(find.text('设置'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AppSettingsPage), findsOneWidget);
+        expect(find.text('关于应用').hitTestable(), findsOneWidget);
+        await _capturePage(tester, 'settings-$label');
+
+        await tester.tap(find.text('外观与启动'));
+        await tester.pumpAndSettle();
+        expect(find.text('自定义字体').hitTestable(), findsOneWidget);
+        await _capturePage(tester, 'settings-appearance-$label');
+        await tester.tap(find.text('主题模式'));
+        await tester.pumpAndSettle();
+        expect(find.text('深色模式').hitTestable(), findsOneWidget);
+        expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+        await _capturePage(tester, 'settings-theme-mode-$label');
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('教务查询服务'));
+        await tester.pumpAndSettle();
+        expect(find.text('教务查询服务').hitTestable(), findsOneWidget);
+        await _capturePage(tester, 'settings-query-service-$label');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpPage(tester, const ClassscheduleView(), 390, brightness, 1);
+        await _revealCachedCourse(tester);
+        await _captureScheduleActions(tester, label);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 200));
+      });
+    }
+  }
 
   for (final scenario in [
     ('dark-320-2x', Brightness.dark, 320.0, 2.0),
@@ -1187,7 +1219,7 @@ void main() {
         if (makeup) {
           expect(find.text('本周有周末补课，已临时显示周末课表'), findsOneWidget);
           expect(
-            tester.getSize(find.byTooltip('关闭全部周末补课提示')).width,
+            tester.getSize(find.byTooltip('关闭周末课程和补课提示')).width,
             greaterThanOrEqualTo(48),
           );
         }
@@ -1204,8 +1236,8 @@ void main() {
               .first;
           await tester.drag(horizontal, const Offset(-1000, 0));
           await tester.pumpAndSettle();
-          expect(find.text('周7').hitTestable(), findsOneWidget);
-          expect(find.byTooltip('关闭全部周末补课提示').hitTestable(), findsOneWidget);
+          expect(find.text('周日').hitTestable(), findsOneWidget);
+          expect(find.byTooltip('关闭周末课程和补课提示').hitTestable(), findsOneWidget);
           await _capturePage(tester, 'schedule-image-$label-sunday');
         }
       },
@@ -1303,7 +1335,7 @@ void main() {
       expect(find.byType(Dialog), findsNothing);
 
       final quote = find.text('换一句');
-      await tester.ensureVisible(quote);
+      await tester.scrollUntilVisible(quote, 240);
       await tester.pumpAndSettle();
       expect(find.text('地点：null'), findsNothing);
       expect(find.text('教师：null'), findsNothing);
@@ -1339,13 +1371,15 @@ void main() {
       await _revealCachedCourse(tester);
       expect(tester.takeException(), isNull);
       await _capturePage(tester, 'schedule-$label');
+      if (_capture) await _captureScheduleActions(tester, label);
       await tester.tap(find.byTooltip('第7周'));
       await tester.pumpAndSettle();
       expect(find.text('选择周次'), findsOneWidget);
       await _capturePage(tester, 'week-picker-$label');
-      await tester.drag(find.byType(ListView).last, const Offset(0, -600));
+      final lastWeek = find.text('第 20 周');
+      await tester.ensureVisible(lastWeek);
       await tester.pumpAndSettle();
-      expect(find.textContaining('20'), findsWidgets);
+      expect(lastWeek.hitTestable(), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('$_term学期'));
@@ -1364,7 +1398,7 @@ void main() {
         (
           'settings-courses',
           const ScheduleCoursesSettingsPage(scope: scope),
-          '显示周末',
+          '周末',
         ),
         (
           'settings-notifications',
@@ -1635,7 +1669,16 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       });
     }
+  }
 
+  for (final (label, brightness, width, scale) in [
+    ('light-320-large', Brightness.light, 320.0, 1.6),
+    ('dark-320-large', Brightness.dark, 320.0, 1.6),
+    if (_capture) ...[
+      ('light-390', Brightness.light, 390.0, 1.0),
+      ('dark-390', Brightness.dark, 390.0, 1.0),
+    ],
+  ]) {
     testWidgets('main $label keeps navigation visible and tabs alive', (
       tester,
     ) async {
@@ -1644,29 +1687,204 @@ void main() {
       expect(find.text('陈同学'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await _capturePage(tester, 'main-mine-$label');
-      await tester.tap(find.text('课表').last);
+      final navigation = find.byType(NavigationBar);
+      Finder tab(String name) =>
+          find.descendant(of: navigation, matching: find.text(name));
+      await tester.tap(tab('课表'));
       await tester.pumpAndSettle();
       expect(find.byType(ClassscheduleView), findsOneWidget);
       expect(find.textContaining('数字图像处理', findRichText: true), findsWidgets);
+      for (final day in ['周一', '周二', '周三', '周四', '周五', '周六', '周日']) {
+        expect(find.text(day), findsOneWidget);
+      }
       await _revealCachedCourse(tester);
       expect(tester.takeException(), isNull);
       await _capturePage(tester, 'main-schedule-$label');
-      await tester.tap(find.text('今日'));
+      final now = DateTime.now();
+      final minute = now.hour * 60 + now.minute;
+      final nextMinutes = (1438 - minute).clamp(0, 10);
+      if (nextMinutes > 0) {
+        await _setTodayTimes(start: minute + nextMinutes, end: minute + 30);
+      }
+      await tester.tap(tab('今日'));
       await tester.pumpAndSettle();
       expect(find.byType(TodayScheduleView), findsOneWidget);
       expect(find.text('数字图像处理'), findsWidgets);
       expect(tester.takeException(), isNull);
       await _capturePage(tester, 'main-today-$label');
-      await tester.tap(find.text('我的').last);
+      await tester.tap(tab('我的'));
       await tester.pumpAndSettle();
       expect(find.text('陈同学'), findsOneWidget);
-      await tester.tap(find.text('今日').last);
+      await tester.tap(tab('今日'));
       await tester.pumpAndSettle();
       expect(find.byType(TodayScheduleView), findsOneWidget);
       expect(find.text('数字图像处理'), findsWidgets);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 200));
+    });
+  }
+
+  for (final (label, brightness, width, scale) in [
+    ('light-320-large', Brightness.light, 320.0, 1.6),
+    if (_capture) ...[
+      ('dark-320-large', Brightness.dark, 320.0, 1.6),
+      ('light-390', Brightness.light, 390.0, 1.0),
+      ('dark-390', Brightness.dark, 390.0, 1.0),
+    ],
+  ]) {
+    testWidgets('schedule settings $label aligns switches and action rows', (
+      tester,
+    ) async {
+      await _pumpPage(
+        tester,
+        const ScheduleCoursesSettingsPage(
+          scope: SettingsScheduleScope(userId: _user, yearTerm: _term),
+        ),
+        width,
+        brightness,
+        scale,
+      );
+
+      void expectAlignedRows(List<String> labels) {
+        final firstTitle = find.text(labels.first);
+        final group = find.ancestor(
+          of: firstTitle,
+          matching: find.byType(AppGroup),
+        );
+        final divider = find
+            .descendant(of: group, matching: find.byType(Divider))
+            .first;
+        final textStart = tester.getTopLeft(divider).dx;
+        final iconStarts = <double>{};
+        for (final label in labels) {
+          final title = find.text(label);
+          final row = find.widgetWithText(ListTile, label);
+          final icon = find.descendant(
+            of: row,
+            matching: find.byType(AppGroupIcon),
+          );
+          expect(tester.getTopLeft(title).dx, textStart);
+          iconStarts.add(tester.getTopLeft(icon).dx);
+        }
+        expect(iconStarts, hasLength(1));
+      }
+
+      expectAlignedRows(['周末', '节次时间', '上课地点', '授课老师', '移除地点前的校区标识']);
+      expect(tester.takeException(), isNull);
+      await _capturePage(tester, 'settings-courses-$label');
+      await tester.scrollUntilVisible(find.text('假期与调休'), 180);
+      await tester.pumpAndSettle();
+      expectAlignedRows(['教务查询服务', '假期与调休']);
+      expect(find.byTooltip('刷新假期与调休').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _capturePage(tester, 'settings-courses-end-$label');
+    });
+  }
+
+  if (_capture) {
+    testWidgets('main uses dark wallpaper chrome only in the schedule tab', (
+      tester,
+    ) async {
+      final directory = Directory.systemTemp.createTempSync('cqut-wallpaper-');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final file = File('${directory.path}/dark.png');
+      await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        const bounds = Rect.fromLTWH(0, 0, 390, 844);
+        canvas.drawRect(
+          bounds,
+          Paint()
+            ..shader = ui.Gradient.linear(
+              bounds.topLeft,
+              bounds.bottomRight,
+              const [Color(0xff182f46), Color(0xff34635a), Color(0xff192640)],
+              const [0, .55, 1],
+            ),
+        );
+        canvas.drawCircle(
+          const Offset(310, 690),
+          220,
+          Paint()..color = const Color(0x66447586),
+        );
+        canvas.drawCircle(
+          const Offset(20, 170),
+          170,
+          Paint()..color = const Color(0x55435c81),
+        );
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(390, 844);
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        file.writeAsBytesSync(bytes!.buffer.asUint8List());
+        image.dispose();
+        picture.dispose();
+      });
+      final background = ScheduleLayoutSettings(
+        backgroundImagePath: file.path,
+        backgroundOpacity: 0.2,
+        analyzedBackgroundBrightness: Brightness.dark,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(ScheduleSettingsManager.defaultHomeTabKey, 1);
+      await prefs.setString(
+        ScheduleSettingsManager.backgroundImagePathKey,
+        file.path,
+      );
+      await prefs.setString(
+        ScheduleSettingsManager.analyzedBackgroundBrightnessKey,
+        Brightness.dark.name,
+      );
+      await prefs.setDouble(
+        ScheduleSettingsManager.backgroundOpacityKey,
+        background.backgroundOpacity,
+      );
+      await prefs.setInt(
+        ScheduleSettingsManager.backgroundOpacitySemanticsVersionKey,
+        2,
+      );
+      await _pumpPage(
+        tester,
+        const MainPage(),
+        390,
+        Brightness.light,
+        1,
+        scheduleBackground: background,
+      );
+      await _revealCachedCourse(tester);
+      final navigation = find.byType(NavigationBar);
+      final wallpaper = find.byType(ScheduleBackgroundLayer);
+      expect(tester.widget<ScheduleBackgroundLayer>(wallpaper).visible, isTrue);
+      expect(Theme.of(tester.element(navigation)).brightness, Brightness.dark);
+      BoxDecoration navigationSurface() =>
+          tester
+                  .element(navigation)
+                  .findAncestorWidgetOfExactType<DecoratedBox>()!
+                  .decoration
+              as BoxDecoration;
+      expect(navigationSurface().color, Colors.transparent);
+      expect(navigationSurface().border, isNull);
+      expect(
+        tester.widget<AppBar>(find.byType(AppBar)).backgroundColor,
+        Colors.transparent,
+      );
+      expect(tester.takeException(), isNull);
+      await _capturePage(tester, 'main-schedule-dark-wallpaper-light-app-390');
+
+      await tester.tap(
+        find.descendant(of: navigation, matching: find.text('今日')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ScheduleBackgroundLayer>(wallpaper).visible,
+        isFalse,
+      );
+      expect(Theme.of(tester.element(navigation)).brightness, Brightness.light);
+      expect(
+        navigationSurface().color,
+        AppTheme.groupSurface(tester.element(navigation)),
+      );
+      expect(tester.takeException(), isNull);
     });
   }
 }
@@ -1688,6 +1906,8 @@ void _replaceFixtureSchedule(ScheduleData data) {
 Future<void> _setTodayTimes({required int start, required int end}) async {
   String clock(int minute) =>
       '${(minute ~/ 60).toString().padLeft(2, '0')}:${(minute % 60).toString().padLeft(2, '0')}';
+  final endOfDay = end.clamp(start + 1, 1439);
+  final gap = ((endOfDay - start) ~/ 3).clamp(0, 20);
   final prefs = await SharedPreferences.getInstance();
   await prefs.setString(
     'schedule_time_info_cache_v1',
@@ -1699,8 +1919,8 @@ Future<void> _setTodayTimes({required int start, required int end}) async {
           CampusTimeInfo(
             campusName: '花溪校区',
             sessionNum: session,
-            startTime: clock(start),
-            endTime: clock(end),
+            startTime: clock(session <= 2 ? start : start + gap * 2),
+            endTime: clock(session <= 2 ? endOfDay - gap * 2 : endOfDay),
           ).toJson(),
       ],
     }),
@@ -1749,18 +1969,14 @@ Future<void> _pumpPage(
     // Let any already-running prefetch interval observe controller disposal.
     await tester.pump(const Duration(milliseconds: 200));
   });
-  final scheme = ColorScheme.fromSeed(
+  final lightScheme = ColorScheme.fromSeed(seedColor: const Color(0xff467B6F));
+  final darkScheme = ColorScheme.fromSeed(
     seedColor: const Color(0xff467B6F),
-    brightness: brightness,
+    brightness: Brightness.dark,
   );
-  var theme = brightness == Brightness.dark
-      ? AppTheme.dark(scheme)
-      : AppTheme.light(scheme);
-  if (_fontFamily != null) {
-    theme = theme.copyWith(
-      textTheme: theme.textTheme.apply(fontFamily: _fontFamily),
-    );
-  }
+  final lightTheme = AppTheme.light(lightScheme, fontFamily: _fontFamily);
+  final darkTheme = AppTheme.dark(darkScheme, fontFamily: _fontFamily);
+  final theme = brightness == Brightness.dark ? darkTheme : lightTheme;
   final app = RepaintBoundary(
     key: _captureKey,
     child: MaterialApp(
@@ -1769,10 +1985,14 @@ Future<void> _pumpPage(
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context)
-            .copyWith(textScaler: TextScaler.linear(scale)),
-        child: child!,
+      builder: (context, child) => AppThemeCatalog(
+        lightTheme: lightTheme,
+        darkTheme: darkTheme,
+        child: MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
       ),
       home: page is ClassscheduleView && scheduleBackground != null
           ? Stack(
@@ -1822,6 +2042,58 @@ Future<void> _pumpPage(
   } else {
     await tester.pump(const Duration(milliseconds: 100));
   }
+}
+
+void _mockReminderPermissions({required bool granted}) {
+  CourseReminderMode.debugIsAndroidOverride = true;
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(
+        const MethodChannel('cqut/course_reminders'),
+        (call) async => call.method == 'getStatus'
+            ? <String, Object?>{
+                'supported': true,
+                'notificationGranted': granted,
+                'exactAlarmGranted': true,
+                'dndGranted': true,
+                'batteryOptimizationIgnored': true,
+                'autoModeActive': false,
+              }
+            : null,
+      );
+}
+
+Future<void> _captureScheduleActions(WidgetTester tester, String label) async {
+  _mockReminderPermissions(granted: true);
+  await tester.tap(find.byTooltip('更多课表操作'));
+  await tester.pumpAndSettle();
+  expect(find.text('课表设置').hitTestable(), findsOneWidget);
+  final reminder = find.widgetWithText(SwitchListTile, '全局课前提醒');
+  expect(tester.widget<SwitchListTile>(reminder).onChanged, isNotNull);
+  final weekend = find.text('周末').hitTestable();
+  final time = find.text('节次时间').hitTestable();
+  final location = find.text('上课地点').hitTestable();
+  final teacher = find.text('授课老师').hitTestable();
+  Rect tileRect(Finder text) => tester.getRect(
+    find.ancestor(of: text, matching: find.byType(InkWell)).first,
+  );
+  expect(tileRect(weekend).top, tileRect(time).top);
+  expect(tileRect(location).top, tileRect(teacher).top);
+  expect(tileRect(weekend).bottom, lessThan(tileRect(location).top));
+  await _capturePage(tester, 'schedule-actions-$label');
+  await tester.tap(weekend);
+  await tester.pumpAndSettle();
+  final dialog = find.byType(AlertDialog);
+  for (final mode in ['自动', '始终显示', '始终隐藏']) {
+    expect(
+      find.descendant(of: dialog, matching: find.text(mode)),
+      findsOneWidget,
+    );
+  }
+  await _capturePage(tester, 'schedule-weekend-selector-$label');
+  await tester.binding.handlePopRoute();
+  await tester.pumpAndSettle();
+  await tester.binding.handlePopRoute();
+  await tester.pumpAndSettle();
 }
 
 Future<void> _capturePage(WidgetTester tester, String name) async {

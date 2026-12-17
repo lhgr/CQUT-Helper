@@ -1,3 +1,4 @@
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/theme/schedule_course_card_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -27,8 +28,22 @@ class AppThemeCatalog extends InheritedWidget {
       lightTheme != oldWidget.lightTheme || darkTheme != oldWidget.darkTheme;
 }
 
-/// Uses [interfaceTheme] for schedule chrome while keeping course-card colors
+/// Uses [brightness] for schedule chrome while keeping course-card colors
 /// tied to the application's active light/dark theme.
+ThemeData scheduleInterfaceTheme(BuildContext context, Brightness brightness) {
+  final appTheme = Theme.of(context);
+  final catalog = AppThemeCatalog.maybeOf(context);
+  final interfaceTheme =
+      catalog?.themeFor(brightness) ??
+      (brightness == appTheme.brightness
+          ? appTheme
+          : _scheduleThemeWithoutCatalog(appTheme, brightness));
+  return withAppScheduleCourseCardTheme(
+    interfaceTheme: interfaceTheme,
+    appTheme: appTheme,
+  );
+}
+
 ThemeData withAppScheduleCourseCardTheme({
   required ThemeData interfaceTheme,
   required ThemeData appTheme,
@@ -45,5 +60,27 @@ ThemeData withAppScheduleCourseCardTheme({
       ),
       appCourseCardTheme,
     ],
+  );
+}
+
+ThemeData _scheduleThemeWithoutCatalog(
+  ThemeData appTheme,
+  Brightness brightness,
+) {
+  final scheme = ColorScheme.fromSeed(
+    seedColor: appTheme.colorScheme.primary,
+    brightness: brightness,
+  );
+  final body = appTheme.textTheme.bodyMedium;
+  final theme = brightness == Brightness.dark
+      ? AppTheme.dark(scheme, fontFamily: body?.fontFamily)
+      : AppTheme.light(scheme, fontFamily: body?.fontFamily);
+  return theme.copyWith(
+    textTheme: theme.textTheme.apply(
+      fontFamilyFallback: body?.fontFamilyFallback,
+    ),
+    primaryTextTheme: theme.primaryTextTheme.apply(
+      fontFamilyFallback: body?.fontFamilyFallback,
+    ),
   );
 }

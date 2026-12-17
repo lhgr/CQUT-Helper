@@ -3,8 +3,10 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:cqut_helper/manager/background_image_temp_manager.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/schedule_background_image_processing.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 class ScheduleBackgroundCropPage extends StatefulWidget {
@@ -178,7 +180,8 @@ class _ScheduleBackgroundCropPageState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('裁切背景图片')),
+      backgroundColor: AppTheme.pageBackground(context),
+      appBar: AppTheme.pageAppBar(context, '裁切背景图片'),
       body: _loadError != null
           ? const Center(child: Text('无法读取图片，请重新选择背景图片'))
           : _image == null
@@ -245,30 +248,38 @@ class _ScheduleBackgroundCropPageState
                     ),
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        '拖动图片调整位置，双指缩放；裁切比例与课表页一致。',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium,
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: AppTheme.pagePadding,
+                    child: AppGroupSurface(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              '拖动图片调整位置，双指缩放。裁切比例与课表页一致。',
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton.icon(
+                              onPressed: _cropping ? null : _confirmCrop,
+                              icon: _cropping
+                                  ? const SizedBox.square(
+                                      dimension: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.crop),
+                              label: Text(_cropping ? '正在裁切…' : '确定裁切'),
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 16),
-                      FilledButton.icon(
-                        onPressed: _cropping ? null : _confirmCrop,
-                        icon: _cropping
-                            ? const SizedBox.square(
-                                dimension: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.crop),
-                        label: Text(_cropping ? '正在裁切…' : '确定裁切'),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ],

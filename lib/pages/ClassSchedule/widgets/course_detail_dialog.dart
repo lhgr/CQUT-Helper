@@ -1,4 +1,7 @@
 import 'package:cqut_helper/model/class_schedule_model.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/utils/schedule_date.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 void showCourseDetailDialog(
@@ -30,6 +33,38 @@ void showCourseDetailDialog(
       .where((note) => note.isNotEmpty)
       .toSet()
       .toList(growable: false);
+  final details = [
+    if (teachers.isNotEmpty)
+      AppGroupTile(
+        icon: Icons.person_outline,
+        title: '教师',
+        subtitle: teachers.join('、'),
+      ),
+    if (classrooms.isNotEmpty)
+      AppGroupTile(
+        icon: Icons.place_outlined,
+        title: '教室',
+        subtitle: classrooms.join('、'),
+      ),
+    if (weekCovers.isNotEmpty)
+      AppGroupTile(
+        icon: Icons.date_range_outlined,
+        title: '周次',
+        subtitle: weekCovers.join('、'),
+      ),
+    if (sessions.isNotEmpty)
+      AppGroupTile(
+        icon: Icons.schedule_outlined,
+        title: '节次',
+        subtitle: sessions.map((e) => e.text).join('\n'),
+      ),
+    if (notes.isNotEmpty)
+      AppGroupTile(
+        icon: Icons.notes_outlined,
+        title: '备注',
+        subtitle: notes.join('\n'),
+      ),
+  ];
   showDialog<void>(
     context: context,
     builder: (dialogContext) {
@@ -40,47 +75,19 @@ void showCourseDetailDialog(
       final screenWidth = MediaQuery.sizeOf(dialogContext).width;
       final dialogWidth = (screenWidth - 48).clamp(280.0, 360.0);
       return AlertDialog(
+        backgroundColor: AppTheme.pageBackground(dialogContext),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
         title: Text(
           normalizedName,
-          style: Theme.of(dialogContext).textTheme.titleMedium,
+          style: Theme.of(dialogContext).textTheme.titleLarge,
         ),
         content: SizedBox(
           width: dialogWidth,
           child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (teachers.isNotEmpty)
-                  _buildDetailRow(dialogContext, '教师', teachers.join('、')),
-                if (classrooms.isNotEmpty)
-                  _buildDetailRow(dialogContext, '教室', classrooms.join('、')),
-                if (weekCovers.isNotEmpty)
-                  _buildDetailRow(dialogContext, '周次', weekCovers.join('、')),
-                if (sessions.isNotEmpty)
-                  _buildDetailRow(
-                    dialogContext,
-                    '节次',
-                    sessions.map((e) => e.text).join('\n'),
-                  ),
-                if (notes.isNotEmpty)
-                  _buildDetailRow(dialogContext, '备注', notes.join('\n')),
-                if (teachers.isEmpty &&
-                    classrooms.isEmpty &&
-                    weekCovers.isEmpty &&
-                    sessions.isEmpty &&
-                    notes.isEmpty)
-                  Text(
-                    '暂无课程详情',
-                    style: Theme.of(dialogContext).textTheme.bodyMedium
-                        ?.copyWith(
-                          color: Theme.of(dialogContext)
-                              .colorScheme
-                              .onSurfaceVariant,
-                        ),
-                  ),
-              ],
-            ),
+            child: details.isEmpty
+                ? const Text('暂无课程详情')
+                : AppGroup(children: details),
           ),
         ),
         actions: [
@@ -118,31 +125,13 @@ void showCourseDetailDialog(
   );
 }
 
-Widget _buildDetailRow(BuildContext context, String label, String value) {
-  return Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: Theme.of(context).textTheme.labelMedium
-              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-        ),
-        const SizedBox(height: 4),
-        Text(value, style: Theme.of(context).textTheme.bodyMedium),
-      ],
-    ),
-  );
-}
-
 List<_SessionLine> _buildSessionLines(List<EventItem> events) {
   final seen = <String>{};
   final result = <_SessionLine>[];
   for (final event in events) {
     final weekDayRaw = (event.weekDay ?? '').trim();
     final weekDay = int.tryParse(weekDayRaw) ?? 0;
-    final weekDayText = _weekdayText(weekDayRaw);
+    final weekDayText = ScheduleDate.weekdayLabel(weekDayRaw);
     final session = _sessionText(event);
     final start = _sessionStartForSort(event);
     final weekCover = _safeValue(event.weekCover);
@@ -188,27 +177,6 @@ String _sessionText(EventItem event) {
       .toList(growable: false);
   if (sessions.isEmpty) return '未知';
   return '${sessions.join(",")}节';
-}
-
-String _weekdayText(String? weekDay) {
-  switch ((weekDay ?? '').trim()) {
-    case '1':
-      return '周一';
-    case '2':
-      return '周二';
-    case '3':
-      return '周三';
-    case '4':
-      return '周四';
-    case '5':
-      return '周五';
-    case '6':
-      return '周六';
-    case '7':
-      return '周日';
-    default:
-      return '未知';
-  }
 }
 
 String _safeValue(String? raw) {

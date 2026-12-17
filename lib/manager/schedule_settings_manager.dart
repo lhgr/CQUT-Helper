@@ -1,3 +1,4 @@
+import 'package:cqut_helper/utils/preference_writes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/foundation.dart';
 import 'package:cqut_helper/manager/exam_repository.dart';
@@ -14,6 +15,31 @@ enum ScheduleDisplayDensity {
 }
 
 enum ScheduleColorMode { auto, light, dark, followApp }
+
+enum ScheduleWeekendMode {
+  automatic,
+  alwaysShow,
+  alwaysHide;
+
+  static ScheduleWeekendMode? fromStored(Object? value, Object? legacyValue) {
+    for (final mode in values) {
+      if (mode.name == value) return mode;
+    }
+    return switch (legacyValue) {
+      true => alwaysShow,
+      false => automatic,
+      _ => null,
+    };
+  }
+
+  bool showsWeekend({required bool hasWeekendSchedule}) => switch (this) {
+    automatic => hasWeekendSchedule,
+    alwaysShow => true,
+    alwaysHide => false,
+  };
+}
+
+enum ScheduleDisplayOption { periodTime, location, teacher, trimCampus }
 
 enum CourseAutoMode { off, dnd, silent }
 
@@ -44,7 +70,13 @@ class ScheduleSettingsManager {
 
   static final ValueNotifier<int> experienceEpoch = ValueNotifier<int>(0);
   static final ValueNotifier<int> settingsEpoch = ValueNotifier<int>(0);
-  static const String _prefsKeyShowWeekend = 'schedule_show_weekend';
+  static final ValueNotifier<int> displayOptionsEpoch = ValueNotifier<int>(0);
+  static Future<void>? _displayWrites;
+  static final _pendingDisplayOptions =
+      <ScheduleDisplayOption, ({Object request, bool enabled})>{};
+  static ({Object request, ScheduleWeekendMode mode})? _pendingWeekendMode;
+  static const String weekendModeKey = 'schedule_weekend_mode';
+  static const String legacyShowWeekendKey = 'schedule_show_weekend';
   static const String weekendMakeupNoticeDismissedKey =
       'schedule_weekend_makeup_notice_dismissed';
   static const String _prefsKeyTimeInfoEnabled = 'schedule_time_info_enabled';
@@ -90,7 +122,6 @@ class ScheduleSettingsManager {
   static const String officialNoticeApiBaseUrl =
       'https://notice.dawndrizzle.top';
 
-  bool showWeekend = false;
   bool weekendMakeupNoticeDismissed = false;
   bool timeInfoEnabled = true;
   bool backgroundPollingEnabled = false;
@@ -101,6 +132,150 @@ class ScheduleSettingsManager {
   ScheduleDisplayDensity displayDensity = ScheduleDisplayDensity.comfortable;
   ScheduleLayoutSettings layoutSettings = _cachedLayoutSettings;
   int defaultHomeTab = 1;
+  SharedPreferences? _displayPreferences;
+
+  static ScheduleWeekendMode readWeekendMode(SharedPreferences? prefs) =>
+      ScheduleWeekendMode.fromStored(
+        prefs?.get(weekendModeKey),
+        prefs?.get(legacyShowWeekendKey),
+      ) ??
+      ScheduleWeekendMode.automatic;
+
+  ScheduleWeekendMode get weekendMode =>
+      _pendingWeekendMode?.mode ?? readWeekendMode(_displayPreferences);
+
+  static ({String key, bool defaultValue, bool inverted}) _displayStorage(
+    ScheduleDisplayOption option,
+  ) => switch (option) {
+    ScheduleDisplayOption.periodTime => (
+      key: _prefsKeyTimeInfoEnabled,
+      defaultValue: true,
+      inverted: false,
+    ),
+    ScheduleDisplayOption.location => (
+      key: _hideLocationKey,
+      defaultValue: false,
+      inverted: true,
+    ),
+    ScheduleDisplayOption.teacher => (
+      key: _hideTeacherKey,
+      defaultValue: false,
+      inverted: true,
+    ),
+    ScheduleDisplayOption.trimCampus => (
+      key: _removeCampusPrefixKey,
+      defaultValue: false,
+      inverted: false,
+    ),
+  };
+
+  Future<void> loadDisplayOptions() async {
+    _displayPreferences = await SharedPreferences.getInstance();
+  }
+
+  bool displayOptionEnabled(ScheduleDisplayOption option) {
+    final pending = _pendingDisplayOptions[option];
+    if (pending != null) return pending.enabled;
+    final storage = _displayStorage(option);
+    final value =
+        _displayPreferences?.getBool(storage.key) ?? storage.defaultValue;
+    return storage.inverted ? !value : value;
+  }
+
+  Future<void> setWeekendMode(ScheduleWeekendMode mode) async {
+    final request = Object();
+    _pendingWeekendMode = (request: request, mode: mode);
+    displayOptionsEpoch.value++;
+    try {
+      await _queueDisplayWrite(() async {
+        final prefs = await SharedPreferences.getInstance();
+        await writePreferences(prefs, {
+          weekendModeKey: mode.name,
+          legacyShowWeekendKey: null,
+        });
+        _displayPreferences = prefs;
+        settingsEpoch.value++;
+      });
+    } finally {
+      if (identical(_pendingWeekendMode?.request, request)) {
+        _pendingWeekendMode = null;
+        displayOptionsEpoch.value++;
+      }
+    }
+  }
+
+  ScheduleLayoutSettings get displayLayoutSettings {
+    final layout = layoutSettings;
+    final hideLocation = !displayOptionEnabled(ScheduleDisplayOption.location);
+    final hideTeacher = !displayOptionEnabled(ScheduleDisplayOption.teacher);
+    final trimCampus = displayOptionEnabled(ScheduleDisplayOption.trimCampus);
+    if (layout.hideLocation == hideLocation &&
+        layout.hideTeacher == hideTeacher &&
+        layout.removeCampusPrefix == trimCampus) {
+      return layout;
+    }
+    return layout.copyWith(
+      hideLocation: hideLocation,
+      hideTeacher: hideTeacher,
+      removeCampusPrefix: trimCampus,
+    );
+  }
+
+  Future<void> setDisplayOption(
+    ScheduleDisplayOption option,
+    bool enabled,
+  ) async {
+    final request = Object();
+    _pendingDisplayOptions[option] = (request: request, enabled: enabled);
+    displayOptionsEpoch.value++;
+    try {
+      await _queueDisplayWrite(() async {
+        final prefs = await SharedPreferences.getInstance();
+        final storage = _displayStorage(option);
+        await writePreferences(prefs, {
+          storage.key: storage.inverted ? !enabled : enabled,
+        });
+        _displayPreferences = prefs;
+        timeInfoEnabled = prefs.getBool(_prefsKeyTimeInfoEnabled) ?? true;
+        final hideLocation = prefs.getBool(_hideLocationKey) ?? false;
+        final hideTeacher = prefs.getBool(_hideTeacherKey) ?? false;
+        final trimCampus = prefs.getBool(_removeCampusPrefixKey) ?? false;
+        layoutSettings = layoutSettings.copyWith(
+          hideLocation: hideLocation,
+          hideTeacher: hideTeacher,
+          removeCampusPrefix: trimCampus,
+        );
+        _cachedLayoutSettings = _cachedLayoutSettings.copyWith(
+          hideLocation: hideLocation,
+          hideTeacher: hideTeacher,
+          removeCampusPrefix: trimCampus,
+        );
+        settingsEpoch.value++;
+      });
+    } finally {
+      if (identical(_pendingDisplayOptions[option]?.request, request)) {
+        _pendingDisplayOptions.remove(option);
+        displayOptionsEpoch.value++;
+      }
+    }
+  }
+
+  static Future<void> _queueDisplayWrite(Future<void> Function() write) {
+    final operation = (_displayWrites ?? Future<void>.value()).then(
+      (_) => write(),
+    );
+    late final Future<void> completion;
+    void clearCompletedWrite() {
+      if (identical(_displayWrites, completion)) _displayWrites = null;
+    }
+
+    completion = operation.then(
+      (_) => clearCompletedWrite(),
+      onError: (Object _, StackTrace _) => clearCompletedWrite(),
+    );
+    _displayWrites = completion;
+    return operation;
+  }
 
   static String normalizeNoticeApiBaseUrl(String raw) {
     final value = raw.trim();
@@ -250,6 +425,7 @@ class ScheduleSettingsManager {
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
+    _displayPreferences = prefs;
     final storedBackgroundOpacity = prefs.getDouble(backgroundOpacityKey);
     final storedBackgroundOpacityVersion =
         prefs.getInt(backgroundOpacitySemanticsVersionKey) ?? 1;
@@ -288,7 +464,6 @@ class ScheduleSettingsManager {
         await prefs.setString(analyzedBackgroundBrightnessKey, brightness.name);
       }
     }
-    showWeekend = prefs.getBool(_prefsKeyShowWeekend) ?? false;
     weekendMakeupNoticeDismissed =
         prefs.getBool(weekendMakeupNoticeDismissedKey) ?? false;
     timeInfoEnabled = prefs.getBool(_prefsKeyTimeInfoEnabled) ?? true;
@@ -404,72 +579,57 @@ class ScheduleSettingsManager {
     settingsEpoch.value++;
   }
 
-  Future<void> saveLayoutSettings(ScheduleLayoutSettings value) async {
+  Future<void> saveLayoutSettings(
+    ScheduleLayoutSettings value, {
+    bool preserveDisplayOptions = false,
+  }) => _queueDisplayWrite(() async {
     final prefs = await SharedPreferences.getInstance();
-    final normalized = value.normalized();
+    final normalized = preserveDisplayOptions
+        ? value.normalized().copyWith(
+            hideLocation: prefs.getBool(_hideLocationKey) ?? false,
+            hideTeacher: prefs.getBool(_hideTeacherKey) ?? false,
+            removeCampusPrefix: prefs.getBool(_removeCampusPrefixKey) ?? false,
+          )
+        : value.normalized();
+    final backgroundPath = normalized.backgroundImagePath;
+    final hasBackground = backgroundPath != null && backgroundPath.isNotEmpty;
+    await writePreferences(prefs, {
+      _gridCellWidthKey: normalized.gridCellWidth,
+      _gridCellHeightKey: normalized.gridCellHeight,
+      _showGridLinesKey: normalized.showGridLines,
+      _gridLineOpacityKey: normalized.gridLineOpacity,
+      backgroundImagePathKey: hasBackground ? backgroundPath : null,
+      backgroundOpacityKey: normalized.backgroundOpacity,
+      backgroundOpacitySemanticsVersionKey:
+          currentBackgroundOpacitySemanticsVersion,
+      _backgroundBlurKey: normalized.backgroundBlur,
+      scheduleColorModeKey: normalized.colorMode.name,
+      analyzedBackgroundBrightnessKey: hasBackground
+          ? normalized.analyzedBackgroundBrightness?.name
+          : null,
+      'schedule_top_bar_surface_opacity': null,
+      'schedule_side_bar_surface_opacity': null,
+      'schedule_bottom_bar_surface_opacity': null,
+      'schedule_navigation_surface_opacity': null,
+      'schedule_navigation_surface_advanced_mode': null,
+      'schedule_navigation_surface_advanced_initialized': null,
+      if (!preserveDisplayOptions) ...{
+        _hideLocationKey: normalized.hideLocation,
+        _hideTeacherKey: normalized.hideTeacher,
+        _removeCampusPrefixKey: normalized.removeCampusPrefix,
+      },
+      _horizontalCenterKey: normalized.horizontalCenter,
+      _verticalCenterKey: normalized.verticalCenter,
+      _cardRadiusKey: normalized.cardRadius,
+      _cardTextScaleKey: normalized.textScale,
+      _cardOpacityKey: normalized.cardOpacity,
+    });
+    _displayPreferences = prefs;
     layoutSettings = normalized;
     _cachedLayoutSettings = normalized;
-    await prefs.setDouble(_gridCellWidthKey, normalized.gridCellWidth);
-    await prefs.setDouble(_gridCellHeightKey, normalized.gridCellHeight);
-    await prefs.setBool(_showGridLinesKey, normalized.showGridLines);
-    await prefs.setDouble(_gridLineOpacityKey, normalized.gridLineOpacity);
-    final backgroundPath = normalized.backgroundImagePath?.trim();
-    if (backgroundPath == null || backgroundPath.isEmpty) {
-      await prefs.remove(backgroundImagePathKey);
-    } else {
-      await prefs.setString(backgroundImagePathKey, backgroundPath);
-    }
-    await prefs.setDouble(backgroundOpacityKey, normalized.backgroundOpacity);
-    await prefs.setInt(
-      backgroundOpacitySemanticsVersionKey,
-      currentBackgroundOpacitySemanticsVersion,
-    );
-    await prefs.setDouble(_backgroundBlurKey, normalized.backgroundBlur);
-    await prefs.setString(scheduleColorModeKey, normalized.colorMode.name);
-    final analyzedBrightness = normalized.analyzedBackgroundBrightness;
-    if (analyzedBrightness == null || backgroundPath == null) {
-      await prefs.remove(analyzedBackgroundBrightnessKey);
-    } else {
-      await prefs.setString(
-        analyzedBackgroundBrightnessKey,
-        analyzedBrightness.name,
-      );
-    }
-    for (final obsoleteKey in const [
-      'schedule_top_bar_surface_opacity',
-      'schedule_side_bar_surface_opacity',
-      'schedule_bottom_bar_surface_opacity',
-      'schedule_navigation_surface_opacity',
-      'schedule_navigation_surface_advanced_mode',
-      'schedule_navigation_surface_advanced_initialized',
-    ]) {
-      await prefs.remove(obsoleteKey);
-    }
-    await prefs.setBool(_hideLocationKey, normalized.hideLocation);
-    await prefs.setBool(_hideTeacherKey, normalized.hideTeacher);
-    await prefs.setBool(_removeCampusPrefixKey, normalized.removeCampusPrefix);
-    await prefs.setBool(_horizontalCenterKey, normalized.horizontalCenter);
-    await prefs.setBool(_verticalCenterKey, normalized.verticalCenter);
-    await prefs.setDouble(_cardRadiusKey, normalized.cardRadius);
-    await prefs.setDouble(_cardTextScaleKey, normalized.textScale);
-    await prefs.setDouble(_cardOpacityKey, normalized.cardOpacity);
+    if (!preserveDisplayOptions) displayOptionsEpoch.value++;
     settingsEpoch.value++;
-  }
-
-  Future<void> save({
-    required bool showWeekend,
-    required bool timeInfoEnabled,
-    bool notify = true,
-  }) async {
-    final prefs = await SharedPreferences.getInstance();
-    this.showWeekend = showWeekend;
-    this.timeInfoEnabled = timeInfoEnabled;
-
-    await prefs.setBool(_prefsKeyShowWeekend, showWeekend);
-    await prefs.setBool(_prefsKeyTimeInfoEnabled, timeInfoEnabled);
-    await prefs.remove('schedule_update_show_diff');
-    if (notify) settingsEpoch.value++;
-  }
+  });
 }
 
 @immutable

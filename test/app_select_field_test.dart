@@ -58,4 +58,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(value, isNull);
   });
+
+  testWidgets('长选项列表会显示当前选项并能选择相邻项', (tester) async {
+    tester.view.physicalSize = const Size(320, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var selected = 18;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showAppSelectOptions(
+                context: context,
+                title: '选择周次',
+                value: selected,
+                revealSelection: true,
+                options: [
+                  for (var week = 1; week <= 20; week++)
+                    AppSelectOption(value: week, label: '第 $week 周'),
+                ],
+                onSelected: (value) => selected = value,
+              ),
+              child: const Text('选择'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('选择'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 18 周').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('第 17 周'));
+    await tester.pumpAndSettle();
+    expect(selected, 17);
+  });
 }

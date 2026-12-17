@@ -10,6 +10,36 @@ import 'package:material_ui/material_ui.dart';
 abstract final class AppTheme {
   static const double cardRadius = 20;
   static const double controlRadius = 14;
+  static const double groupRadius = 16;
+  static const double groupSpacing = 14;
+  static const EdgeInsets pagePadding = EdgeInsets.fromLTRB(16, 8, 16, 24);
+
+  static Color pageBackground(BuildContext context) =>
+      Theme.of(context).colorScheme.surfaceContainerLow;
+
+  static Color groupSurface(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return colors.brightness == Brightness.dark
+        ? colors.surfaceContainerHigh
+        : colors.surfaceContainerLowest;
+  }
+
+  static TextStyle? pageTitleStyle(BuildContext context) =>
+      Theme.of(context).textTheme.headlineSmall
+          ?.copyWith(fontWeight: FontWeight.w700);
+
+  static AppBar pageAppBar(
+    BuildContext context,
+    String title, {
+    List<Widget>? actions,
+  }) {
+    return AppBar(
+      title: Text(title, style: pageTitleStyle(context)),
+      backgroundColor: pageBackground(context),
+      centerTitle: false,
+      actions: actions,
+    );
+  }
 
   static ThemeData light(
     ColorScheme colorScheme, {
@@ -268,6 +298,14 @@ abstract final class AppTheme {
         elevation: 0,
         backgroundColor: colorScheme.surfaceContainerHigh,
         surfaceTintColor: Colors.transparent,
+        titleTextStyle: base.textTheme.titleLarge?.copyWith(
+          color: colorScheme.onSurface,
+          fontWeight: FontWeight.w700,
+        ),
+        contentTextStyle: base.textTheme.bodyMedium?.copyWith(
+          color: colorScheme.onSurfaceVariant,
+          height: 1.4,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(cardRadius),
         ),

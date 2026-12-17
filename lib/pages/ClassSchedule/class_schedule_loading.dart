@@ -554,12 +554,16 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
         _weekList?[_currentWeekIndex] != weekNum) {
       return;
     }
-    if (_weekCache.containsKey(wInt)) {
+    if (_weekCache[wInt] case final data?) {
       _setState(() {
         _failedWeeks.remove(failureKey);
-        _currentScheduleData = _weekCache[wInt];
+        _currentScheduleData = data;
       });
-      _schedulePrefetch(_weekCache[wInt]!);
+      _schedulePrefetch(data);
+      final calendar = _academicCalendar;
+      if (calendar != null) {
+        unawaited(_ensureCalendarSourceWeeks(calendar, data));
+      }
     } else {
       _setState(() {
         if (!success) _failedWeeks.add(failureKey);

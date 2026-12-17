@@ -76,12 +76,24 @@ void main() {
     });
   }
 
-  testWidgets('图片上的月份与全部日期背景透明且大字自然增高', (tester) async {
+  testWidgets('窄屏壁纸表头保留完整的中文星期及日期', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final data = ScheduleData(
       nowMonth: '11',
       weekDayList: [
-        for (var day = 1; day <= 7; day++)
-          WeekDayItem(weekDay: '$day', weekDate: '11-${15 + day}'),
+        for (final (index, value) in [
+          '1',
+          '二',
+          '周三',
+          '星期四',
+          '5',
+          '6',
+          '7',
+        ].indexed)
+          WeekDayItem(weekDay: value, weekDate: '11-${16 + index}'),
       ],
     );
     await tester.pumpWidget(
@@ -125,11 +137,15 @@ void main() {
     );
     expect((surface.decoration! as BoxDecoration).color, Colors.transparent);
     expect(tester.getSize(header).height, greaterThanOrEqualTo(50));
-    for (final text in ['11\n月', '周1', '周7']) {
-      expect(
-        tester.getRect(find.text(text)).bottom,
-        lessThanOrEqualTo(tester.getRect(header).bottom),
-      );
+    for (final text in ['11\n月', '周一', '周二', '周三', '周四', '周五', '周六', '周日']) {
+      final label = find.text(text);
+      await tester.ensureVisible(label);
+      await tester.pumpAndSettle();
+      final rect = tester.getRect(label);
+      expect(label.hitTestable(), findsOneWidget);
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(320));
+      expect(rect.bottom, lessThanOrEqualTo(tester.getRect(header).bottom));
     }
     expect(tester.takeException(), isNull);
   });
