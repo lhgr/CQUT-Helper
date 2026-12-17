@@ -1,13 +1,23 @@
-import unittest
+import threading
 import time
+import unittest
 from collections import defaultdict
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
+from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import TimeoutError as BrowserTimeout
 
-from FastAPI.exam_queries import EXAM_PAGE, _exam_worker_entry, normalize_exam_data, run_exam_pipeline
+from FastAPI.exam_queries import (
+    EXAM_PAGE,
+    EXAM_WORKER_IDLE_TTL_SECONDS,
+    EXAM_WORKER_PREWARM_WINDOW_SECONDS,
+    ExamWorkerPool,
+    _exam_worker_entry,
+    normalize_exam_data,
+    run_exam_pipeline,
+)
 from FastAPI.jwxt_automation import login_browser
 from FastAPI.main import app
 from FastAPI.service_common import ServiceError
@@ -145,7 +155,13 @@ class ExamDesktopPipelineTests(unittest.TestCase):
         first = {"username": "student-a", "encrypted_password": "example-a",
                  "query_id": None, "query_started_at": time.monotonic()}
         second = {**first, "username": "student-b", "encrypted_password": "example-b"}
-        connection.recv.side_effect = [first, second, EOFError]
+        connection.recv.side_effect = [None, first, second, EOFError]
+
+        def confirm_no_context_at_prewarm(outcome):
+            if outcome == ({"ready": True}, True):
+                self.browser.new_context.assert_not_called()
+
+        connection.send.side_effect = confirm_no_context_at_prewarm
         with patch.dict("os.environ"), patch("FastAPI.exam_queries.os.setsid", create=True), \
                 patch("playwright.sync_api.sync_playwright") as manager:
             playwright = manager.return_value.start.return_value
@@ -159,7 +175,8 @@ class ExamDesktopPipelineTests(unittest.TestCase):
             self.assertEqual((credentials["username"], credentials["encrypted_password"]),
                              (payload["name"], payload["pwd"]))
             context.close.assert_called_once_with()
-        outcomes = [call.args[0] for call in connection.send.call_args_list]
+        warm, *outcomes = [call.args[0] for call in connection.send.call_args_list]
+        self.assertEqual(({"ready": True}, True), warm)
         self.assertEqual(["A101", "B202"], [result["data"]["exams"][0]["room"] for result, _ in outcomes])
         self.browser.close.assert_called_once_with()
         playwright.stop.assert_called_once_with()
@@ -242,6 +259,57 @@ class ExamDesktopPipelineTests(unittest.TestCase):
         self.assertEqual(200, status_by_phase["cas_service_navigation_final_response"])
         self.assertEqual(200, status_by_phase["first_exam_network_response"])
         self.assertNotIn("synthetic-ticket", str(log.call_args_list))
+
+    def test_navigation_timeout_identifies_last_completed_network_step(self):
+        scenarios = (
+            (None, False, "first_response_timeout"),
+            (302, False, "redirect_timeout"),
+            (200, False, "document_transfer_timeout"),
+            (200, True, "dom_timeout"),
+        )
+        for status, document_finished, phase in scenarios:
+            with self.subTest(phase=phase):
+                self.configure_page(self.page)
+                document = Mock(url=EXAM_PAGE, resource_type="document", redirected_from=None,
+                                frame=self.page.main_frame, is_navigation_request=Mock(return_value=True))
+
+                def stall():
+                    if status is not None:
+                        headers = {}
+                        if status == 302:
+                            headers["location"] = "https://jwxt.cqut.edu.cn/?ticket=synthetic-ticket"
+                        self.page.emit("response", Mock(request=document, status=status, headers=headers))
+                    if document_finished:
+                        self.page.emit("requestfinished", document)
+                    raise BrowserTimeout("timed out at synthetic-ticket")
+
+                self.page.exam_navigation_action = stall
+                with self.assertRaises(ServiceError) as error, self.assertLogs("jwxt.query") as logs:
+                    run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted", query_id="exam")
+                self.assertEqual((504, "pipeline_timeout"), (error.exception.status_code, error.exception.code))
+                raw_logs = "\n".join(logs.output)
+                self.assertIn(f'"phase": "exam_page_navigation_{phase}"', raw_logs)
+                self.assertNotIn("synthetic-ticket", raw_logs)
+
+    def test_navigation_failure_logs_sanitized_browser_reason(self):
+        for code, phase in (("ERR_CONNECTION_RESET", "err_connection_reset"), ("ERR_SYNTHETIC_SECRET", "other")):
+            with self.subTest(code=code):
+                self.configure_page(self.page)
+                document = Mock(url=EXAM_PAGE, resource_type="document", redirected_from=None,
+                                frame=self.page.main_frame, is_navigation_request=Mock(return_value=True),
+                                failure=f"net::{code} private-ticket")
+
+                def fail():
+                    self.page.emit("requestfailed", document)
+                    raise BrowserError("request failed at private-ticket")
+
+                self.page.exam_navigation_action = fail
+                with self.assertRaises(BrowserError), self.assertLogs("jwxt.query") as logs:
+                    run_exam_pipeline(self.browser, username="student", encrypted_password="encrypted", query_id="exam")
+                raw_logs = "\n".join(logs.output)
+                self.assertIn(f'"phase": "exam_page_navigation_request_failed_{phase}"', raw_logs)
+                self.assertNotIn("private-ticket", raw_logs)
+                self.assertNotIn("ERR_SYNTHETIC_SECRET", raw_logs)
 
     def test_queries_when_page_does_not_load_results_automatically(self):
         response = self.exam_response(exam_page(exam_row()))
@@ -432,6 +500,94 @@ class ExamContractTests(unittest.TestCase):
             self.assertEqual(422, client.post("/api/jwxt/exams", json={"username": "student"}).status_code)
         self.assertEqual({"success": True, "data": data}, response.json())
         self.assertNotIn("year_term", pipeline.call_args.kwargs)
+
+
+class ExamWorkerPrewarmTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = self.enterContext(patch("FastAPI.exam_queries.time", wraps=time))
+        self.start = time.monotonic()
+        self.clock.monotonic.return_value = self.start
+        self.used = Mock(pid=100, reuse_count=0)
+        self.used.query.return_value = ({"data": {"pid": 100}}, True)
+        self.warm = Mock(pid=101, reuse_count=0)
+        self.warm_closed = threading.Event()
+        self.warm.close.side_effect = lambda **_: self.warm_closed.set()
+        self.factory = self.enterContext(patch("FastAPI.exam_queries._ExamWorker", side_effect=[self.used, self.warm]))
+        self.prewarm_finished = threading.Event()
+        prewarm = ExamWorkerPool._prewarm
+
+        def observe_prewarm(pool, keep_until):
+            try:
+                prewarm(pool, keep_until)
+            finally:
+                self.prewarm_finished.set()
+
+        self.enterContext(patch.object(ExamWorkerPool, "_prewarm", observe_prewarm))
+        self.pool = ExamWorkerPool()
+        self.addCleanup(self.pool.close)
+
+    def advance_to(self, seconds):
+        with self.pool._condition:
+            self.clock.monotonic.return_value = self.start + seconds
+            self.pool._condition.notify()
+
+    def query(self):
+        now = self.clock.monotonic.return_value
+        return self.pool.run(deadline=now + 10, query_id="exam", query_started_at=now)
+
+    def test_only_one_prewarm_after_used_worker_expires_without_more_requests(self):
+        self.warm.query.return_value = ({"ready": True}, True)
+        self.factory.assert_not_called()
+        self.assertEqual({"pid": 100}, self.query())
+        self.advance_to(EXAM_WORKER_IDLE_TTL_SECONDS)
+        self.assertTrue(self.prewarm_finished.wait(2))
+        self.used.close.assert_called_once_with(force=False)
+        self.assertIsNone(self.warm.query.call_args.args[1])
+        self.advance_to(EXAM_WORKER_PREWARM_WINDOW_SECONDS - 1)
+        self.assertFalse(self.warm_closed.is_set())
+        self.advance_to(EXAM_WORKER_PREWARM_WINDOW_SECONDS)
+        self.assertTrue(self.warm_closed.wait(2))
+        self.pool.close()
+        self.assertEqual(2, self.factory.call_count)
+
+    def test_real_query_acquires_prewarmed_worker_without_incrementing_reuse_count(self):
+        self.warm.query.side_effect = [({"ready": True}, True), ({"data": {"pid": 101}}, True)]
+        self.query()
+        self.advance_to(EXAM_WORKER_IDLE_TTL_SECONDS)
+        self.assertTrue(self.prewarm_finished.wait(2))
+        self.advance_to(2 * EXAM_WORKER_IDLE_TTL_SECONDS + 1)
+        with patch("FastAPI.exam_queries.log_exam_query") as log:
+            self.assertEqual({"pid": 101}, self.query())
+        self.assertEqual(1, log.call_args.kwargs["metrics"]["worker_prewarmed"])
+        self.assertEqual(0, log.call_args.kwargs["metrics"]["worker_reuse_count"])
+        self.assertEqual(2, self.factory.call_count)
+
+    def test_failed_prewarm_is_logged_and_retired_without_retry(self):
+        self.warm.query.return_value = ({"status": 502, "code": "upstream_unavailable"}, False)
+        self.query()
+        with self.assertLogs("jwxt_automation", level="WARNING") as logs:
+            self.advance_to(EXAM_WORKER_IDLE_TTL_SECONDS)
+            self.assertTrue(self.prewarm_finished.wait(2))
+        self.assertIn("exam_worker_prewarm_failed status=502 code=upstream_unavailable", logs.output[0])
+        self.warm.close.assert_called_once_with(force=True)
+        self.pool.close()
+        self.assertEqual(2, self.factory.call_count)
+
+    def test_close_interrupts_prewarm_in_progress(self):
+        warm_started = threading.Event()
+
+        def interrupted_launch(*_):
+            warm_started.set()
+            self.assertTrue(self.warm_closed.wait(2))
+            raise EOFError()
+
+        self.warm.query.side_effect = interrupted_launch
+        self.query()
+        self.advance_to(EXAM_WORKER_IDLE_TTL_SECONDS)
+        self.assertTrue(warm_started.wait(2))
+        self.pool.close()
+        self.assertTrue(self.warm_closed.is_set())
+        self.assertTrue(self.prewarm_finished.is_set())
 
 
 if __name__ == "__main__":

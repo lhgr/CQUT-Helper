@@ -41,6 +41,10 @@ query_logger.setLevel(logging.INFO)
 query_logger.propagate = False
 
 
+def _elapsed_ms(started_at: float) -> int:
+    return round((time.monotonic() - started_at) * 1000)
+
+
 def log_exam_query(query_id: Optional[str], event: str, started_at: float, *,
                    phase: Optional[str] = None, status: Optional[int] = None,
                    error_code: Optional[str] = None, metrics: Optional[Dict[str, int]] = None) -> None:
@@ -51,23 +55,28 @@ def log_exam_query(query_id: Optional[str], event: str, started_at: float, *,
 def _log_query(operation: str, query_id: Optional[str], event: str, started_at: float, *,
                phase: Optional[str] = None, status: Optional[int] = None,
                error_code: Optional[str] = None, request_id: Optional[str] = None,
-               role: Optional[str] = None, metrics: Optional[Dict[str, int]] = None) -> None:
+               request_id_source: Optional[str] = None, role: Optional[str] = None,
+               disconnected_before_response: Optional[bool] = None,
+               metrics: Optional[Dict[str, int]] = None) -> None:
     """Lifecycle diagnostics deliberately contain no identity or upstream URL."""
     if query_id is None and request_id is None:
         return
     fields: Dict[str, Any] = {
         "operation": operation, "event": event,
-        "elapsed_ms": round((time.monotonic() - started_at) * 1000),
+        "elapsed_ms": _elapsed_ms(started_at),
     }
     if query_id is not None:
         fields["query_id"] = query_id
     if request_id is not None:
         fields["request_id"] = request_id
+        fields["request_id_source"] = request_id_source
         fields["role"] = role
     if phase is not None:
         fields["phase"] = phase
     if status is not None:
         fields["status"] = status
+    if disconnected_before_response is not None:
+        fields["disconnected_before_response"] = disconnected_before_response
     if error_code is not None:
         fields["error_code"] = error_code
     if metrics:
@@ -694,6 +703,7 @@ _rate_limiter = SlidingWindowRateLimiter(
 _pipeline_slots = threading.BoundedSemaphore(
     _env_int("JWXT_MAX_CONCURRENT_PIPELINES", 2, 1, 16)
 )
+_SLOT_WAIT_SECONDS = 2.5
 
 _account_limiter = SlidingWindowRateLimiter(limit=6, window_seconds=60)
 _LOGGED_ERROR_CODES = {
@@ -711,10 +721,13 @@ class QueryFlight:
     deadline: float
     future: Future[Dict[str, Any] | ServiceError | None]
     worker: Optional[asyncio.Task] = None
+    admitted: bool = False
+    slot_wait_ms: Optional[int] = None
 
 
 _inflight: Dict[Tuple[str, str, str], QueryFlight] = {}
 _inflight_lock = threading.Lock()
+_slot_waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
 
 router = APIRouter()
 
@@ -737,8 +750,11 @@ async def _execute_query(payload: CredentialsRequest, request: Request, operatio
                          scope: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
     request_started_at = time.monotonic()
     request_id = request.query_params.get("request_id", "")
-    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+    if re.fullmatch(r"[0-9a-f]{32}", request_id):
+        request_id_source = "client"
+    else:
         request_id = uuid.uuid4().hex
+        request_id_source = "server"
     account = hashlib.sha256(payload.username.strip().encode("utf-8")).hexdigest()
     login = payload.encrypted_password
     if scope is not None:
@@ -750,6 +766,31 @@ async def _execute_query(payload: CredentialsRequest, request: Request, operatio
     role = "rejected"
     status = 200
     error_code = None
+    flight = None
+    disconnect_watch = None
+    disconnected = None
+
+    def record_disconnect() -> None:
+        nonlocal disconnected
+        disconnected = True
+        phase = "before_response"
+        metrics = None
+        if flight is not None and query_id is not None:
+            metrics = {"query_elapsed_ms": _elapsed_ms(flight.started_at)}
+            if not flight.future.done():
+                phase = "executing" if flight.admitted else "slot_wait"
+        _log_query(operation, query_id, "request_disconnect", request_started_at, phase=phase,
+                   request_id=request_id, request_id_source=request_id_source, role=role, metrics=metrics)
+
+    async def watch_disconnect() -> None:
+        # The body has been consumed before FastAPI calls the endpoint.
+        try:
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+        except Exception:
+            return
+        record_disconnect()
+
     try:
         with _inflight_lock:
             flight = _inflight.get(key)
@@ -763,18 +804,19 @@ async def _execute_query(payload: CredentialsRequest, request: Request, operatio
                     started_at + _env_int("JWXT_PIPELINE_TIMEOUT_SEC", 90, 10, 300),
                     Future(),
                 )
-                if not _pipeline_slots.acquire(blocking=False):
-                    raise ServiceError(503, "service_busy", "服务繁忙，请稍后再试")
                 _inflight[key] = flight
             elif flight.credentials != credentials:
                 raise ServiceError(409, "query_in_progress", "该账号正在执行相同查询，请稍后再试")
         query_id = flight.query_id
         role = "leader" if leader else "join"
         _log_query(operation, query_id, "request_start" if leader else "join", request_started_at,
-                   request_id=request_id, role=role)
+                   request_id=request_id, request_id_source=request_id_source, role=role,
+                   metrics={"query_elapsed_ms": _elapsed_ms(flight.started_at)})
         if leader:
-            flight.worker = asyncio.create_task(run_in_threadpool(_run_query, payload, request, key, flight, **kwargs))
+            flight.worker = asyncio.create_task(_run_flight(payload, request, key, flight, **kwargs))
             flight.worker.add_done_callback(_observe_worker_result)
+        disconnect_watch = asyncio.create_task(watch_disconnect())
+        if leader:
             result = await asyncio.shield(flight.worker)
         else:
             try:
@@ -804,8 +846,76 @@ async def _execute_query(payload: CredentialsRequest, request: Request, operatio
         status, error_code = 500, "pipeline_failed"
         raise
     finally:
-        _log_query(operation, query_id, "request_end", request_started_at,
-                   status=status, error_code=error_code, request_id=request_id, role=role)
+        try:
+            if disconnect_watch is not None:
+                disconnect_watch.cancel()
+                await asyncio.gather(disconnect_watch, return_exceptions=True)
+            if disconnected is None and status is not None:
+                if await request.is_disconnected():
+                    record_disconnect()
+                else:
+                    disconnected = False
+        except asyncio.CancelledError:
+            status, error_code = None, "request_cancelled"
+            raise
+        except Exception:
+            pass
+        finally:
+            slot_wait_ms = flight.slot_wait_ms if query_id else None
+            slot_rejected = slot_wait_ms is not None and not flight.admitted and error_code == "service_busy"
+            _log_query(operation, None if slot_rejected else query_id, "request_end", request_started_at,
+                       status=status, error_code=error_code, request_id=request_id,
+                       request_id_source=request_id_source, role="rejected" if slot_rejected else role,
+                       disconnected_before_response=disconnected,
+                       metrics={"slot_wait_ms": slot_wait_ms} if slot_wait_ms is not None else None)
+
+
+async def _wait_for_pipeline_slot(deadline: float) -> None:
+    with _inflight_lock:
+        if time.monotonic() < deadline and _pipeline_slots.acquire(blocking=False):
+            return
+        ready = asyncio.Event()
+        waiter = (asyncio.get_running_loop(), ready)
+        _slot_waiters.add(waiter)
+    try:
+        while True:
+            await asyncio.wait_for(ready.wait(), max(0, deadline - time.monotonic()))
+            with _inflight_lock:
+                ready.clear()
+                if time.monotonic() >= deadline:
+                    raise asyncio.TimeoutError
+                if _pipeline_slots.acquire(blocking=False):
+                    return
+    except asyncio.TimeoutError:
+        raise ServiceError(503, "service_busy", "服务繁忙，请稍后再试") from None
+    finally:
+        with _inflight_lock:
+            _slot_waiters.remove(waiter)
+
+
+async def _run_flight(payload: CredentialsRequest, request: Request, key: Tuple[str, str, str],
+                      flight: QueryFlight, **kwargs: Any) -> Dict[str, Any]:
+    result = None
+    error = None
+    try:
+        try:
+            await _wait_for_pipeline_slot(flight.started_at + _SLOT_WAIT_SECONDS)
+            flight.admitted = True
+        finally:
+            flight.slot_wait_ms = _elapsed_ms(flight.started_at)
+        result = await run_in_threadpool(_run_query, payload, request, key[0], flight, **kwargs)
+        return result
+    except ServiceError as exc:
+        error = ServiceError(exc.status_code, exc.code, exc.message)
+        raise
+    finally:
+        with _inflight_lock:
+            del _inflight[key]
+            if flight.admitted:
+                _pipeline_slots.release()
+                for loop, ready in _slot_waiters:
+                    loop.call_soon_threadsafe(ready.set)
+            flight.future.set_result(result if result is not None else error)
 
 
 def _observe_worker_result(worker: asyncio.Task) -> None:
@@ -814,14 +924,11 @@ def _observe_worker_result(worker: asyncio.Task) -> None:
         worker.exception()
 
 
-def _run_query(payload: CredentialsRequest, request: Request, key: Tuple[str, str, str],
+def _run_query(payload: CredentialsRequest, request: Request, operation: str,
                flight: QueryFlight, **kwargs: Any) -> Dict[str, Any]:
-    operation = key[0]
     query_id, started_at = flight.query_id, flight.started_at
-    result = None
-    error = None
     try:
-        _log_query(operation, query_id, "start", started_at)
+        _log_query(operation, query_id, "start", started_at, metrics={"slot_wait_ms": flight.slot_wait_ms})
         arguments = dict(username=payload.username, encrypted_password=payload.encrypted_password,
                          query_id=query_id, query_started_at=started_at)
         if operation == "exams":
@@ -829,21 +936,14 @@ def _run_query(payload: CredentialsRequest, request: Request, key: Tuple[str, st
         else:
             result = run_pipeline_isolated(operation=operation, **arguments, **kwargs)
     except ServiceError as exc:
-        error = ServiceError(exc.status_code, exc.code, exc.message)
         code = exc.code if exc.code in _LOGGED_ERROR_CODES else None
         _log_query(operation, query_id, "error", started_at, status=exc.status_code, error_code=code)
         raise
     except Exception:
         _log_query(operation, query_id, "error", started_at, status=500, error_code="pipeline_failed")
         if operation == "exams":
-            error = ServiceError(500, "pipeline_failed", "考试查询处理失败")
-            raise error from None
+            raise ServiceError(500, "pipeline_failed", "考试查询处理失败") from None
         raise
     else:
         _log_query(operation, query_id, "done", started_at, status=200)
         return result
-    finally:
-        with _inflight_lock:
-            del _inflight[key]
-            _pipeline_slots.release()
-            flight.future.set_result(result if result is not None else error)
