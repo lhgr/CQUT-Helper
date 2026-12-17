@@ -1,6 +1,8 @@
 import 'package:cqut_helper/manager/cache_cleanup_manager.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/document_file_service.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 class ClearCachePage extends StatefulWidget {
@@ -11,9 +13,10 @@ class ClearCachePage extends StatefulWidget {
 }
 
 class _ClearCachePageState extends State<ClearCachePage> {
-  bool _loading = true;
+  bool _loading = false;
   bool _clearing = false;
   bool _exporting = false;
+  bool _usageFailed = false;
   List<AppCacheUsage> _usages = const [];
   final Set<AppCacheType> _selected = {};
 
@@ -24,6 +27,7 @@ class _ClearCachePageState extends State<ClearCachePage> {
   }
 
   Future<void> _refresh() async {
+    if (_loading) return;
     setState(() => _loading = true);
     try {
       final usages = await CacheCleanupManager.getUsages();
@@ -33,6 +37,7 @@ class _ClearCachePageState extends State<ClearCachePage> {
         _selected.removeWhere(
           (t) => !usages.any((u) => u.type == t && u.supported),
         );
+        _usageFailed = false;
         _loading = false;
       });
     } catch (error, stackTrace) {
@@ -47,6 +52,7 @@ class _ClearCachePageState extends State<ClearCachePage> {
       setState(() {
         _usages = const [];
         _selected.clear();
+        _usageFailed = true;
         _loading = false;
       });
     }
@@ -64,7 +70,9 @@ class _ClearCachePageState extends State<ClearCachePage> {
   }
 
   bool get _canClear {
-    return !_clearing &&
+    return !_loading &&
+        !_clearing &&
+        !_exporting &&
         _selected.isNotEmpty &&
         _usages.any((u) => _selected.contains(u.type) && u.supported);
   }
@@ -72,31 +80,37 @@ class _ClearCachePageState extends State<ClearCachePage> {
   Future<void> _confirmAndClear() async {
     if (!_canClear) return;
 
+    final selected = Set<AppCacheType>.of(_selected);
+    final selectedTypes = _usages
+        .where((usage) => selected.contains(usage.type))
+        .map((usage) => usage.title)
+        .join('、');
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: Text('清理缓存'),
-          content: Text('确定清理所选缓存吗？'),
+          scrollable: true,
+          title: const Text('清理缓存？'),
+          content: Text('将清理$selectedTypes。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: Text('取消'),
+              child: const Text('取消'),
             ),
             TextButton(
               onPressed: () => Navigator.pop(context, true),
-              child: Text('确定'),
+              child: const Text('确认清理'),
             ),
           ],
         );
       },
     );
 
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true || !_canClear) return;
 
     setState(() => _clearing = true);
     try {
-      final cleared = await CacheCleanupManager.clear(_selected);
+      final cleared = await CacheCleanupManager.clear(selected);
       if (!mounted) return;
       final details = cleared.entries
           .where((e) => e.value > 0)
@@ -129,13 +143,16 @@ class _ClearCachePageState extends State<ClearCachePage> {
     try {
       final sourcePath = await AppLogger.I.exportLogs();
       final path = await DocumentFileService.exportFile(path: sourcePath);
-      if (!mounted || path == null) return;
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: SelectableText('问题日志已保存：\n$path'),
-          duration: const Duration(seconds: 8),
-        ),
+        path == null
+            ? const SnackBar(content: Text('已取消导出日志'))
+            : SnackBar(
+                content: SelectableText('问题日志已保存：\n$path'),
+                duration: const Duration(seconds: 8),
+              ),
       );
+      await _refresh();
     } catch (e, stackTrace) {
       AppLogger.I.logOperationFailure(
         'StorageDiagnostic',
@@ -154,74 +171,106 @@ class _ClearCachePageState extends State<ClearCachePage> {
 
   @override
   Widget build(BuildContext context) {
+    final background = AppTheme.pageBackground(context);
     final selectedBytes = _selectedBytes;
     final selectedSizeText = selectedBytes == null
         ? '无法统计'
         : _formatBytes(selectedBytes);
 
     return Scaffold(
+      backgroundColor: background,
       appBar: AppBar(
-        title: Text('存储与日志'),
+        backgroundColor: background,
+        title: const Text('存储与日志'),
         actions: [
           IconButton(
-            onPressed: _clearing ? null : _refresh,
-            icon: Icon(Icons.refresh),
+            onPressed: _clearing || _exporting || _loading ? null : _refresh,
+            tooltip: '刷新用量',
+            icon: const Icon(Icons.refresh),
           ),
         ],
       ),
-      body: _loading
-          ? Center(child: CircularProgressIndicator())
+      body: _loading && _usages.isEmpty
+          ? const Center(child: CircularProgressIndicator())
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
               children: [
-                Text('问题排查', style: Theme.of(context).textTheme.titleSmall),
-                SizedBox(height: 8),
-                Card(
-                  elevation: 0,
-                  child: ListTile(
-                    leading: Icon(Icons.upload_file_outlined),
-                    title: Text('导出问题日志'),
-                    subtitle: Text('保存近期错误记录，便于排查问题'),
-                    trailing: _exporting
-                        ? SizedBox(
-                            width: 20,
-                            height: 20,
+                if (_loading) const LinearProgressIndicator(),
+                AppGroup(
+                  title: '缓存用量',
+                  children: [
+                    if (_usageFailed)
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('暂时无法读取缓存用量'),
+                            TextButton(
+                              onPressed: _loading ? null : _refresh,
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    for (final usage in _usages) _buildUsageTile(usage),
+                  ],
+                ),
+                if (_usages.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      '已选占用：$selectedSizeText',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(
+                    onPressed: _canClear ? _confirmAndClear : null,
+                    icon: _clearing
+                        ? const SizedBox.square(
+                            dimension: 18,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : Icon(Icons.chevron_right),
-                    onTap: (_clearing || _exporting) ? null : _exportLogs,
+                        : const Icon(Icons.cleaning_services_outlined),
+                    label: Text(_clearing ? '正在清理…' : '清理所选'),
                   ),
+                ],
+                const SizedBox(height: 16),
+                AppGroup(
+                  title: '问题日志',
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text('保存近期错误记录，便于排查问题。'),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: _loading || _clearing || _exporting
+                                ? null
+                                : _exportLogs,
+                            icon: _exporting
+                                ? const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.upload_file_outlined),
+                            label: Text(_exporting ? '正在导出…' : '导出问题日志'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                SizedBox(height: 24),
-                Text('缓存管理', style: Theme.of(context).textTheme.titleSmall),
-                SizedBox(height: 8),
-                for (final u in _usages) _buildUsageTile(u),
-                SizedBox(height: 12),
-                Text(
-                  '已选占用：$selectedSizeText',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                SizedBox(height: 24),
               ],
             ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-          child: FilledButton.icon(
-            onPressed: _canClear ? _confirmAndClear : null,
-            icon: _clearing
-                ? SizedBox(
-                    height: 18,
-                    width: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(Icons.cleaning_services),
-            label: Text(_clearing ? '正在清理...' : '清理所选'),
-          ),
-        ),
-      ),
     );
   }
 
@@ -231,33 +280,22 @@ class _ClearCachePageState extends State<ClearCachePage> {
     final subtitle =
         '${u.description}\n占用：$sizeText${u.supported ? '' : '（不可清理）'}';
 
-    return Card(
-      elevation: 0,
-      margin: EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: Theme.of(context).colorScheme.outlineVariant,
-          width: 1,
-        ),
-      ),
-      child: CheckboxListTile(
-        value: selected,
-        onChanged: (!u.supported || _clearing)
-            ? null
-            : (v) {
-                setState(() {
-                  if (v == true) {
-                    _selected.add(u.type);
-                  } else {
-                    _selected.remove(u.type);
-                  }
-                });
-              },
-        title: Text(u.title),
-        subtitle: Text(subtitle),
-        controlAffinity: ListTileControlAffinity.leading,
-      ),
+    return CheckboxListTile(
+      value: selected,
+      onChanged: !u.supported || _clearing || _loading || _exporting
+          ? null
+          : (v) {
+              setState(() {
+                if (v == true) {
+                  _selected.add(u.type);
+                } else {
+                  _selected.remove(u.type);
+                }
+              });
+            },
+      title: Text(u.title),
+      subtitle: Text(subtitle),
+      controlAffinity: ListTileControlAffinity.leading,
     );
   }
 

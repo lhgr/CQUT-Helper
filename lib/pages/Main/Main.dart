@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:cqut_helper/api/update/update_api.dart';
 import 'package:cqut_helper/manager/announcement_manager.dart';
@@ -34,9 +33,6 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
-  static const double _defaultBottomNavigationBarHeight = 80;
-  static const double _bottomNavigationBarMinimumInset = 8;
-
   bool _isCheckingLogin = true;
   int _lastOpenFromNotificationToken = 0;
   int _currentIndex = 1;
@@ -55,15 +51,24 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       ScheduleSettingsManager();
   ScheduleLayoutSettings _scheduleLayoutSettings =
       ScheduleSettingsManager.cachedLayoutSettings;
+  int _scheduleLayoutLoadGeneration = 0;
 
-  final List<Map<String, dynamic>> _tabList = const [
-    {'icon': Icons.today_outlined, 'active_icon': Icons.today, 'text': '今日'},
-    {
-      'icon': Icons.calendar_today_outlined,
-      'active_icon': Icons.calendar_today,
-      'text': '课表',
-    },
-    {'icon': Icons.person_outline, 'active_icon': Icons.person, 'text': '我的'},
+  static const _destinations = [
+    NavigationDestination(
+      icon: Icon(Icons.today_outlined),
+      selectedIcon: Icon(Icons.today),
+      label: '今日',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.calendar_view_week_outlined),
+      selectedIcon: Icon(Icons.calendar_view_week_rounded),
+      label: '课表',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.person_outline),
+      selectedIcon: Icon(Icons.person),
+      label: '我的',
+    ),
   ];
 
   @override
@@ -138,6 +143,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   }
 
   Future<void> _loadScheduleLayoutSettings() async {
+    final generation = ++_scheduleLayoutLoadGeneration;
     await _scheduleSettingsManager.load();
     if (!mounted) return;
     final layoutSettings = _scheduleSettingsManager.layoutSettings;
@@ -148,8 +154,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         backgroundPath,
         evict: false,
       );
-      if (!mounted) return;
     }
+    if (!mounted || generation != _scheduleLayoutLoadGeneration) return;
     setState(() {
       _scheduleLayoutSettings = layoutSettings;
     });
@@ -370,30 +376,6 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     });
   }
 
-  List<NavigationDestination> _getDestinations() {
-    return _tabList
-        .map((item) {
-          return NavigationDestination(
-            icon: Icon(item['icon'] as IconData),
-            selectedIcon: Icon(item['active_icon'] as IconData),
-            label: item['text'] as String,
-          );
-        })
-        .toList(growable: false);
-  }
-
-  List<Widget Function()> _getStackChildren({
-    required double scheduleFabBottomOffset,
-  }) {
-    return [
-      () => TodayScheduleView(isActive: _currentIndex == 0),
-      () => ClassscheduleView(
-        floatingActionButtonBottomOffset: scheduleFabBottomOffset,
-      ),
-      () => const MineView(),
-    ];
-  }
-
   @override
   Widget build(BuildContext context) {
     if (_isCheckingLogin) {
@@ -409,80 +391,107 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       appBrightness: appTheme.brightness,
       hasBackground: hasScheduleBackground,
     );
-    final catalog = AppThemeCatalog.maybeOf(context);
-    final scheduleInterfaceTheme =
-        catalog?.themeFor(scheduleBrightness) ??
-        (scheduleBrightness == Brightness.dark
-            ? AppTheme.dark(
-                ColorScheme.fromSeed(
-                  seedColor: appTheme.colorScheme.primary,
-                  brightness: Brightness.dark,
-                ),
-              )
-            : AppTheme.light(
-                ColorScheme.fromSeed(seedColor: appTheme.colorScheme.primary),
-              ));
-    final scheduleTheme = withAppScheduleCourseCardTheme(
-      interfaceTheme: scheduleInterfaceTheme,
-      appTheme: appTheme,
-    );
-    final effectiveTheme = _currentIndex == 1 ? scheduleTheme : appTheme;
-    final colorScheme = effectiveTheme.colorScheme;
-    final systemBottomInset = MediaQuery.paddingOf(context).bottom;
-    final bottomNavigationBarHeight =
-        effectiveTheme.navigationBarTheme.height ??
-        _defaultBottomNavigationBarHeight;
-    final scheduleFabBottomOffset =
-        bottomNavigationBarHeight +
-        math.max(0.0, _bottomNavigationBarMinimumInset - systemBottomInset);
+    final effectiveTheme = _currentIndex == 1
+        ? scheduleInterfaceTheme(context, scheduleBrightness)
+        : appTheme;
 
     return Theme(
       data: effectiveTheme,
-      child: Scaffold(
-        extendBody: true,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            ScheduleBackgroundLayer(
-              settings: _scheduleLayoutSettings,
-              visible: showScheduleBackground,
-            ),
-            // Child Scaffolds own their system insets. Wrapping this stack in a
-            // SafeArea would split the status bar from the AppBar surface and
-            // break the schedule page's immersive top-bar treatment.
-            LazyIndexedStack(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ScheduleBackgroundLayer(
+            settings: _scheduleLayoutSettings,
+            visible: showScheduleBackground,
+          ),
+          Scaffold(
+            backgroundColor: Colors.transparent,
+            body: LazyIndexedStack(
               index: _currentIndex,
-              childBuilders: _getStackChildren(
-                scheduleFabBottomOffset: scheduleFabBottomOffset,
-              ),
+              childBuilders: [
+                () => TodayScheduleView(isActive: _currentIndex == 0),
+                () => const ClassscheduleView(),
+                () => const MineView(),
+              ],
             ),
-          ],
+            bottomNavigationBar: _MainNavigationBar(
+              showWallpaper: showScheduleBackground,
+              selectedIndex: _currentIndex,
+              onSelected: (index) {
+                if (index == 1) unawaited(ExamRepository.instance.refresh());
+                setState(() => _currentIndex = index);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MainNavigationBar extends StatelessWidget {
+  const _MainNavigationBar({
+    required this.showWallpaper,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+
+  final bool showWallpaper;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: showWallpaper
+            ? Colors.transparent
+            : AppTheme.groupSurface(context),
+        border: showWallpaper
+            ? null
+            : Border(
+                top: BorderSide(
+                  color: colors.outlineVariant.withValues(alpha: .55),
+                ),
+              ),
+      ),
+      child: NavigationBarTheme(
+        data: theme.navigationBarTheme.copyWith(
+          iconTheme: WidgetStateProperty.resolveWith((states) {
+            return IconThemeData(
+              size: 21,
+              color: states.contains(WidgetState.selected)
+                  ? colors.onSecondaryContainer
+                  : showWallpaper
+                  ? colors.onSurface
+                  : colors.onSurfaceVariant,
+            );
+          }),
         ),
-        bottomNavigationBar: SafeArea(
-          top: false,
-          minimum: const EdgeInsets.only(
-            bottom: _bottomNavigationBarMinimumInset,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-              child: NavigationBar(
-                backgroundColor: showScheduleBackground
-                    ? Colors.transparent
-                    : colorScheme.surfaceContainer,
-                elevation: 0,
-                onDestinationSelected: (index) {
-                  if (index == 1) unawaited(ExamRepository.instance.refresh());
-                  setState(() {
-                    _currentIndex = index;
-                  });
-                },
-                selectedIndex: _currentIndex,
-                destinations: _getDestinations(),
-              ),
-            ),
-          ),
+        child: NavigationBar(
+          height: 60,
+          labelPadding: const EdgeInsets.only(top: 2),
+          labelTextStyle: showWallpaper
+              ? WidgetStateProperty.resolveWith((states) {
+                  return theme.textTheme.labelMedium?.copyWith(
+                    color: colors.onSurface,
+                    fontWeight: states.contains(WidgetState.selected)
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                  );
+                })
+              : null,
+          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+          indicatorShape: const StadiumBorder(),
+          indicatorColor: colors.secondaryContainer,
+          backgroundColor: Colors.transparent,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          selectedIndex: selectedIndex,
+          onDestinationSelected: onSelected,
+          destinations: _MainPageState._destinations,
         ),
       ),
     );

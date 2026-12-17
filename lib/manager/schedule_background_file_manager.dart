@@ -8,7 +8,7 @@ abstract final class ScheduleBackgroundFileManager {
 
   static Future<String> copyToDocuments(String sourcePath) async {
     final directory = await getApplicationDocumentsDirectory();
-    return copyToDirectory(sourcePath, directory);
+    return copyToDirectory(sourcePath, directory, distinct: true);
   }
 
   static Future<int> removeObsolete({String? keeping}) async {
@@ -24,8 +24,9 @@ abstract final class ScheduleBackgroundFileManager {
 
   static Future<String> copyToDirectory(
     String sourcePath,
-    Directory directory,
-  ) async {
+    Directory directory, {
+    bool distinct = false,
+  }) async {
     final source = File(sourcePath);
     if (!await source.exists()) {
       throw FileSystemException('Background source does not exist', sourcePath);
@@ -35,11 +36,27 @@ abstract final class ScheduleBackgroundFileManager {
     final extension = RegExp(r'^\.[a-z0-9]{1,5}$').hasMatch(rawExtension)
         ? rawExtension
         : '.jpg';
-    final target = File(p.join(directory.path, '$persistedBaseName$extension'));
+    final basename = distinct
+        ? '${persistedBaseName}_${DateTime.now().microsecondsSinceEpoch}'
+        : persistedBaseName;
+    final target = File(p.join(directory.path, '$basename$extension'));
     if (!p.equals(p.normalize(source.path), p.normalize(target.path))) {
-      await source.copy(target.path);
+      try {
+        await source.copy(target.path);
+      } catch (_) {
+        if (distinct) await removeUncommitted(target.path);
+        rethrow;
+      }
     }
     return target.path;
+  }
+
+  static Future<void> removeUncommitted(String path) async {
+    try {
+      await File(path).delete();
+    } on FileSystemException {
+      // Cleanup can be retried when saving a background again.
+    }
   }
 
   static Future<int> removeObsoleteIn(
@@ -49,7 +66,7 @@ abstract final class ScheduleBackgroundFileManager {
     if (!await directory.exists()) return 0;
     final keptPath = keeping == null ? null : p.normalize(p.absolute(keeping));
     final filePattern = RegExp(
-      '^${RegExp.escape(persistedBaseName)}\\.[a-z0-9]{1,5}\$',
+      '^${RegExp.escape(persistedBaseName)}(?:_[0-9]+)?\\.[a-z0-9]{1,5}\$',
       caseSensitive: false,
     );
     var removed = 0;

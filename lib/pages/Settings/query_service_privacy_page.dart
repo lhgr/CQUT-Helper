@@ -1,4 +1,6 @@
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -52,7 +54,8 @@ class _QueryServicePrivacyPageState extends State<QueryServicePrivacyPage> {
     final isIOS = defaultTargetPlatform == TargetPlatform.iOS;
     final textTheme = Theme.of(context).textTheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('教务查询服务隐私说明')),
+      backgroundColor: AppTheme.pageBackground(context),
+      appBar: AppTheme.pageAppBar(context, '教务查询服务隐私说明'),
       body: SafeArea(
         top: false,
         child: NotificationListener<ScrollMetricsNotification>(
@@ -62,14 +65,13 @@ class _QueryServicePrivacyPageState extends State<QueryServicePrivacyPage> {
           },
           child: ListView(
             controller: _scroll,
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            padding: AppTheme.pagePadding,
             children: [
               if (widget.requestConsent) ...[
                 const Text('请阅读到末尾，确认后勾选同意。'),
-                const SizedBox(height: 16),
+                const SizedBox(height: AppTheme.groupSpacing),
               ],
-              Card(
-                margin: const EdgeInsets.only(bottom: 16),
+              AppGroupSurface(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Column(
@@ -85,28 +87,35 @@ class _QueryServicePrivacyPageState extends State<QueryServicePrivacyPage> {
                   ),
                 ),
               ),
-              const _PrivacySection(
-                '发送的数据与用途',
-                '查询时，应用会向上面的服务发送学号和统一认证加密密码。'
-                    '调课查询还会发送当前学期。服务代你登录学校教务系统，获取对应的考试安排或调课通知。',
-              ),
-              const _PrivacySection(
-                '凭据与服务风险',
-                '服务提供方可以接触收到的信息。加密密码仍是可用于登录教务系统的凭据。'
-                    '请确认你信任所选 HTTPS 服务及其提供方。',
-              ),
-              _PrivacySection(
-                '查询时机',
-                '考试安排开启后，应用会在使用时自动更新考试信息，也可手动刷新。\n\n'
-                    '${isIOS ? '调课通知开启后，应用会在启动、返回前台和手动同步时查询。' : '调课通知开启后，Android 会定期在后台查询，使用应用时也可能触发查询。若同时开启考试安排，后台任务也会更新考试信息。'}',
-              ),
-              const _PrivacySection(
-                '关闭与撤回同意',
-                '关闭任一功能会停止对应查询，撤回同意会同时关闭两项查询。'
-                    '课表同步和课前提醒可照常使用。本机仍保留课表变更记录和已缓存的考试信息，'
-                    '再次开启考试安排后可查看考试缓存。',
+              const SizedBox(height: AppTheme.groupSpacing),
+              AppGroup(
+                dividerStart: 16,
+                children: [
+                  const _PrivacySection(
+                    '发送的数据与用途',
+                    '查询时，应用会向上面的服务发送学号和统一认证加密密码。'
+                        '调课查询还会发送当前学期。服务代你登录学校教务系统，获取对应的考试安排或调课通知。',
+                  ),
+                  const _PrivacySection(
+                    '凭据与服务风险',
+                    '服务提供方可以接触收到的信息。加密密码仍是可用于登录教务系统的凭据。'
+                        '请确认你信任所选 HTTPS 服务及其提供方。',
+                  ),
+                  _PrivacySection(
+                    '查询时机',
+                    '考试安排开启后，应用会在使用时自动更新考试信息，也可手动刷新。\n\n'
+                        '${isIOS ? '调课通知开启后，应用会在启动、返回前台和手动同步时查询。' : '调课通知开启后，Android 会定期在后台查询，使用应用时也可能触发查询。若同时开启考试安排，后台任务也会更新考试信息。'}',
+                  ),
+                  const _PrivacySection(
+                    '关闭与撤回同意',
+                    '关闭任一功能会停止对应查询，撤回同意会同时关闭两项查询。'
+                        '课表同步和课前提醒可照常使用。本机仍保留课表变更记录和已缓存的考试信息，'
+                        '再次开启考试安排后可查看考试缓存。',
+                  ),
+                ],
               ),
               if (widget.requestConsent) ...[
+                const SizedBox(height: AppTheme.groupSpacing),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
@@ -151,11 +160,14 @@ class _PrivacySection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 16),
+    padding: const EdgeInsets.all(16),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: Theme.of(context).textTheme.titleSmall),
+        Semantics(
+          header: true,
+          child: Text(title, style: Theme.of(context).textTheme.titleSmall),
+        ),
         const SizedBox(height: 4),
         Text(detail),
       ],

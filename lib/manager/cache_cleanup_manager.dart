@@ -5,6 +5,7 @@ import 'package:cqut_helper/manager/app_network_image_cache.dart';
 import 'package:cqut_helper/manager/background_image_temp_manager.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/manager/schedule_cache_database.dart';
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/exam_repository.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -229,7 +230,10 @@ class CacheCleanupManager {
 
   static bool _isTimetableCacheKey(String key) {
     if (key.startsWith('exam_cache_v1_')) return true;
-    if (key == 'schedule_show_weekend') return false;
+    if (key == ScheduleSettingsManager.weekendModeKey ||
+        key == ScheduleSettingsManager.legacyShowWeekendKey) {
+      return false;
+    }
     if (key == 'schedule_time_info_enabled') return false;
     if (key.startsWith('schedule_update_')) return false;
     if (key == 'schedule_open_update_from_notification') return false;

@@ -30,6 +30,10 @@ extension _ClassScheduleActions on _ClassscheduleViewState {
     if (cachedWeek != null) {
       unawaited(_controller.rememberSelection(cachedWeek));
       _schedulePrefetch(cachedWeek);
+      final calendar = _academicCalendar;
+      if (calendar != null) {
+        unawaited(_ensureCalendarSourceWeeks(calendar, cachedWeek));
+      }
     } else {
       _ensureWeekLoaded(targetWeek, currentTerm);
     }
@@ -182,11 +186,9 @@ extension _ClassScheduleActions on _ClassscheduleViewState {
       currentTeacher: (event.memberName ?? '').trim(),
       currentLocation: (event.address ?? '').trim(),
       initial: initial,
+      onSave: ScheduleCustomizationManager.instance.saveCoursePreference,
     );
     if (preference == null) return;
-    await ScheduleCustomizationManager.instance.saveCoursePreference(
-      preference,
-    );
     if (preference.hidden && initial?.hidden != true) {
       await _maybeShowHiddenCourseGuide(userId);
     }

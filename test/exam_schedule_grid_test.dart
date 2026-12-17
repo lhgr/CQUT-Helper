@@ -1,3 +1,4 @@
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/model/academic_calendar_model.dart';
 import 'package:cqut_helper/model/class_schedule_model.dart';
 import 'package:cqut_helper/model/exam_model.dart';
@@ -231,7 +232,7 @@ void main() {
             weekList: const ['1'],
             weekCache: {1: data},
             todayDate: DateTime(2026, 11, 16),
-            showWeekend: false,
+            weekendMode: ScheduleWeekendMode.automatic,
             weekendNoticeDismissed: true,
             onDismissWeekendNotice: () {},
             onBoundaryMessage: (_) {},

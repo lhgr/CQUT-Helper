@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:cqut_helper/manager/exam_repository.dart';
 import 'package:cqut_helper/model/exam_model.dart';
 import 'package:cqut_helper/pages/Login/Login.dart';
-import 'package:cqut_helper/pages/Settings/app_settings_page.dart';
+import 'package:cqut_helper/pages/Settings/query_service_settings_page.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 Future<void> showExamDetails(BuildContext context, ExamRecord exam) {
@@ -27,14 +29,11 @@ Future<void> showExamDetails(BuildContext context, ExamRecord exam) {
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 12, 12, 12),
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 8, 8),
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    '考试详情',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
+                  child: Text('考试详情', style: AppTheme.pageTitleStyle(context)),
                 ),
                 IconButton(
                   tooltip: '关闭',
@@ -46,7 +45,7 @@ Future<void> showExamDetails(BuildContext context, ExamRecord exam) {
           ),
           Flexible(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+              padding: AppTheme.pagePadding,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -55,14 +54,24 @@ Future<void> showExamDetails(BuildContext context, ExamRecord exam) {
                     exam.courseName,
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
-                  const SizedBox(height: 24),
-                  Text('考试时间', style: Theme.of(context).textTheme.labelLarge),
-                  const SizedBox(height: 8),
-                  Text(exam.timeText.trim().isEmpty ? '待公布' : exam.timeText),
-                  const SizedBox(height: 20),
-                  Text('考试地点', style: Theme.of(context).textTheme.labelLarge),
-                  const SizedBox(height: 8),
-                  Text(exam.location.isEmpty ? '待公布' : exam.location),
+                  const SizedBox(height: AppTheme.groupSpacing),
+                  AppGroup(
+                    children: [
+                      AppGroupTile(
+                        icon: Icons.schedule_outlined,
+                        iconColor: Colors.deepPurple,
+                        title: '考试时间',
+                        subtitle: exam.timeText.trim().isEmpty
+                            ? '待公布'
+                            : exam.timeText,
+                      ),
+                      AppGroupTile(
+                        icon: Icons.location_on_outlined,
+                        title: '考试地点',
+                        subtitle: exam.location.isEmpty ? '待公布' : exam.location,
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -136,8 +145,8 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
   }
 
   Future<void> _openQueryServiceSettings() async {
-    await openAppSettings(context, section: AppSettingsSection.queryService);
-    if (mounted) _openInitial();
+    await openQueryServiceFeature(context, QueryServiceFeature.exams);
+    if (mounted) await _load();
   }
 
   Future<void> _refresh() async {
@@ -149,22 +158,26 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('考试安排')),
+    backgroundColor: AppTheme.pageBackground(context),
+    appBar: AppTheme.pageAppBar(context, '考试安排'),
     body: ListenableBuilder(
       listenable: _repository,
       builder: (context, _) {
         if (_loading) return const Center(child: CircularProgressIndicator());
         if (!_repository.enabled) {
           return ListView(
-            padding: const EdgeInsets.all(24),
+            padding: AppTheme.pagePadding,
             children: [
-              const Text('请在教务查询服务中开启考试安排。'),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton(
-                  onPressed: _openQueryServiceSettings,
-                  child: const Text('前往教务查询服务'),
-                ),
+              AppGroup(
+                children: [
+                  AppGroupTile(
+                    icon: Icons.school_outlined,
+                    iconColor: Colors.cyan,
+                    title: '前往教务查询服务',
+                    subtitle: '请在教务查询服务中开启考试安排。',
+                    onTap: _openQueryServiceSettings,
+                  ),
+                ],
               ),
             ],
           );
@@ -183,15 +196,14 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
           onRefresh: _refresh,
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(16),
+            padding: AppTheme.pagePadding,
             children: [
               if (_repository.refreshing) ...[
                 const LinearProgressIndicator(),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppTheme.groupSpacing),
               ],
               if (_repository.error != null) ...[
-                Card(
-                  margin: EdgeInsets.zero,
+                AppGroupSurface(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
                     child: Column(
@@ -229,61 +241,23 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppTheme.groupSpacing),
               ],
-              if (_repository.snapshot != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(
-                    '更新于 ${_time(_repository.snapshot!.fetchedAt)}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              if (exams.isEmpty &&
-                  !_repository.refreshing &&
-                  _repository.error == null)
-                const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Center(child: Text('暂无考试安排')),
-                ),
-              for (final exam in exams) ...[
-                Card(
-                  margin: EdgeInsets.zero,
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () => showExamDetails(context, exam),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            exam.courseName,
-                            style: Theme.of(context).textTheme.titleMedium,
+              if (exams.isNotEmpty ||
+                  (!_repository.refreshing && _repository.error == null))
+                AppGroup(
+                  title: _repository.snapshot == null
+                      ? null
+                      : '更新于 ${_time(_repository.snapshot!.fetchedAt)}',
+                  children: exams.isEmpty
+                      ? const [
+                          AppGroupTile(
+                            icon: Icons.event_available_outlined,
+                            title: '暂无考试安排',
                           ),
-                          const SizedBox(height: 12),
-                          Text(
-                            exam.timeText.trim().isEmpty
-                                ? '考试时间待公布'
-                                : exam.timeText,
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            exam.location.isEmpty ? '考试地点待公布' : exam.location,
-                            style: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                                ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+                        ]
+                      : [for (final exam in exams) _ExamSummary(exam: exam)],
                 ),
-                const SizedBox(height: 12),
-              ],
             ],
           ),
         );
@@ -294,5 +268,46 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
   String _time(DateTime value) {
     final date = value.toLocal();
     return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+  }
+}
+
+class _ExamSummary extends StatelessWidget {
+  const _ExamSummary({required this.exam});
+
+  final ExamRecord exam;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return InkWell(
+      onTap: () => showExamDetails(context, exam),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              exam.courseName,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              exam.timeText.trim().isEmpty ? '考试时间待公布' : exam.timeText,
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 3),
+            Text(
+              exam.location.isEmpty ? '考试地点待公布' : exam.location,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

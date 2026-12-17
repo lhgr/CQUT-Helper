@@ -5,6 +5,7 @@ Future<void> showMineLogoutDialog(BuildContext context) async {
   await showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
+      scrollable: true,
       title: const Text("退出登录"),
       content: const Text("确定要退出当前账号吗？"),
       actions: [
@@ -12,7 +13,11 @@ Future<void> showMineLogoutDialog(BuildContext context) async {
           onPressed: () => Navigator.pop(context),
           child: const Text("取消"),
         ),
-        TextButton(
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
           onPressed: () async {
             final navigator = Navigator.of(context);
             final messenger = ScaffoldMessenger.of(context);

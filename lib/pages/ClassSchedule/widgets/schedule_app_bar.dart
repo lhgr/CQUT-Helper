@@ -1,4 +1,8 @@
 import 'package:cqut_helper/model/class_schedule_model.dart';
+import 'package:cqut_helper/pages/Settings/settings_schedule_scope.dart';
+
+import 'schedule_actions_sheet.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 void _noopScheduleAction() {}
@@ -24,6 +28,7 @@ class ScheduleAppBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback onAddCourse;
   final VoidCallback onExportIcs;
   final bool transparentBackground;
+  final SettingsScheduleScope? settingsScope;
 
   ScheduleAppBar({
     super.key,
@@ -43,6 +48,7 @@ class ScheduleAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.onAddCourse = _noopScheduleAction,
     this.onExportIcs = _noopScheduleAction,
     this.transparentBackground = false,
+    this.settingsScope,
   }) {
     final theme = Theme.of(context);
     final defaults = DefaultTextStyle.of(context);
@@ -58,7 +64,7 @@ class ScheduleAppBar extends StatelessWidget implements PreferredSizeWidget {
     }
 
     _titleStyle = resolvedStyle(
-      theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+      theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
     );
     _termStyle = resolvedStyle(theme.textTheme.bodySmall);
     _pickerMinHeight = MediaQuery.textScalerOf(context).scale(16) >= 24
@@ -130,6 +136,7 @@ class ScheduleAppBar extends StatelessWidget implements PreferredSizeWidget {
         child: TextButton(
           onPressed: onTap,
           style: TextButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.onSurface,
             minimumSize: Size(48, _pickerMinHeight),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -173,8 +180,9 @@ class ScheduleAppBar extends StatelessWidget implements PreferredSizeWidget {
     }
 
     final titleTextStyle = _titleStyle;
+    final colors = Theme.of(context).colorScheme;
     final termTextStyle = _termStyle.copyWith(
-      color: Theme.of(context).colorScheme.onSurfaceVariant,
+      color: transparentBackground ? colors.onSurface : colors.onSurfaceVariant,
     );
     final weekButton = buildPickerButton(
       label: _weekLabel,
@@ -197,7 +205,7 @@ class ScheduleAppBar extends StatelessWidget implements PreferredSizeWidget {
       scrolledUnderElevation: 0,
       backgroundColor: transparentBackground
           ? Colors.transparent
-          : Theme.of(context).colorScheme.surface,
+          : colors.surface,
       surfaceTintColor: Colors.transparent,
       leading: Center(child: buildRefreshAction()),
       actions: [
@@ -209,8 +217,9 @@ class ScheduleAppBar extends StatelessWidget implements PreferredSizeWidget {
               padding: EdgeInsets.zero,
               tooltip: '更多课表操作',
               icon: const Icon(Icons.more_vert_rounded),
-              onPressed: () => _showScheduleActionsSheet(
+              onPressed: () => showScheduleActionsSheet(
                 context,
+                scope: settingsScope,
                 onAddCourse: onAddCourse,
                 onExportIcs: onExportIcs,
                 onSettings: onSettings,
@@ -228,105 +237,6 @@ class ScheduleAppBar extends StatelessWidget implements PreferredSizeWidget {
         ),
       ),
       centerTitle: true,
-    );
-  }
-}
-
-void _showScheduleActionsSheet(
-  BuildContext context, {
-  required VoidCallback onAddCourse,
-  required VoidCallback onExportIcs,
-  required VoidCallback onSettings,
-}) {
-  showModalBottomSheet<void>(
-    context: context,
-    useSafeArea: true,
-    isScrollControlled: true,
-    builder: (sheetContext) {
-      final theme = Theme.of(sheetContext);
-
-      void runAction(VoidCallback action) {
-        Navigator.of(sheetContext).pop();
-        action();
-      }
-
-      return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(0, 0, 0, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '课表操作',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '关闭',
-                    onPressed: () => Navigator.of(sheetContext).pop(),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-            ),
-            Card(
-              margin: EdgeInsets.zero,
-              child: Column(
-                children: [
-                  _ScheduleActionTile(
-                    icon: Icons.add_rounded,
-                    title: '添加自定义课程',
-                    onTap: () => runAction(onAddCourse),
-                  ),
-                  const Divider(indent: 72),
-                  _ScheduleActionTile(
-                    icon: Icons.ios_share_outlined,
-                    title: '导出ICS',
-                    onTap: () => runAction(onExportIcs),
-                  ),
-                  const Divider(indent: 72),
-                  _ScheduleActionTile(
-                    icon: Icons.tune_rounded,
-                    title: '课表设置',
-                    onTap: () => runAction(onSettings),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-    },
-  );
-}
-
-class _ScheduleActionTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final VoidCallback onTap;
-
-  const _ScheduleActionTile({
-    required this.icon,
-    required this.title,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      minTileHeight: 56,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-      leading: Icon(icon),
-      title: Text(title),
-      onTap: onTap,
     );
   }
 }

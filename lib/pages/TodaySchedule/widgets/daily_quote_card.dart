@@ -137,92 +137,75 @@ class _DailyQuoteCardState extends State<DailyQuoteCard>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(top: 24),
-      child: Card(
-        margin: EdgeInsets.zero,
-        elevation: 0,
-        color: colors.surfaceContainerLow,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.fromLTRB(6, AppTheme.groupSpacing, 6, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
             children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.format_quote_rounded,
-                    color: colors.onSurfaceVariant,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '一言',
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const Spacer(),
-                  if (presentation.queue.length > 1)
-                    TextButton.icon(
-                      onPressed: _switching ? null : _showNext,
-                      icon: const Icon(Icons.autorenew_rounded, size: 18),
-                      label: const Text('换一句'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: colors.onSurfaceVariant,
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              AnimatedSize(
-                duration: const Duration(milliseconds: 250),
-                curve: Curves.easeOutCubic,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 250),
-                  switchInCurve: Curves.easeOut,
-                  switchOutCurve: Curves.easeIn,
-                  child: Semantics(
-                    key: ValueKey('${quote.id}:${quote.updatedAt ?? ''}'),
-                    label: quote.source == null
-                        ? quote.text
-                        : '${quote.text}，${quote.source}',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          quote.text,
-                          maxLines: 4,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            height: 1.55,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                        if (quote.source != null) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            '—— ${quote.source}',
-                            textAlign: TextAlign.end,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
+              Text(
+                '一言',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: colors.onSurfaceVariant,
                 ),
               ),
+              if (presentation.queue.length > 1)
+                TextButton.icon(
+                  onPressed: _switching ? null : _showNext,
+                  icon: const Icon(Icons.autorenew_rounded, size: 18),
+                  label: const Text('换一句'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: colors.onSurfaceVariant,
+                  ),
+                ),
             ],
           ),
-        ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOutCubic,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 250),
+              switchInCurve: Curves.easeOut,
+              switchOutCurve: Curves.easeIn,
+              child: Semantics(
+                key: ValueKey('${quote.id}:${quote.updatedAt ?? ''}'),
+                label: quote.source == null
+                    ? quote.text
+                    : '${quote.text}，${quote.source}',
+                excludeSemantics: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      quote.text,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        height: 1.55,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                    if (quote.source != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        '—— ${quote.source}',
+                        textAlign: TextAlign.end,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

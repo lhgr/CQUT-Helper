@@ -1,8 +1,10 @@
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_page_view.dart';
 import 'package:cqut_helper/model/academic_calendar_model.dart';
 import 'package:cqut_helper/model/class_schedule_model.dart';
 import 'package:cqut_helper/model/exam_model.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_course_grid.dart';
+import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_header.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -24,7 +26,7 @@ void main() {
             failedWeeks: const {1},
             onRetryWeek: retries.add,
             todayDate: DateTime(2026, 9, 29),
-            showWeekend: true,
+            weekendMode: ScheduleWeekendMode.alwaysShow,
             weekendNoticeDismissed: false,
             onDismissWeekendNotice: () {},
             onBoundaryMessage: (_) {},
@@ -75,7 +77,7 @@ void main() {
             weekList: [for (var week = 1; week <= 20; week++) '$week'],
             weekCache: weeks,
             todayDate: DateTime(2026, 9, 29),
-            showWeekend: true,
+            weekendMode: ScheduleWeekendMode.alwaysShow,
             weekendNoticeDismissed: false,
             onDismissWeekendNotice: () {},
             onBoundaryMessage: (_) {},
@@ -112,6 +114,9 @@ void main() {
     var dismissed = false;
     var restored = false;
     final week = _week('1', DateTime(2026, 10, 5));
+    week.eventList!.add(
+      EventItem(weekDay: '7', eventName: '周日自定义课程', eventType: '3'),
+    );
     final exam = ExamRecord(
       key: 'weekend',
       courseName: '考试课程',
@@ -138,7 +143,7 @@ void main() {
               weekList: const ['1'],
               weekCache: {1: week},
               todayDate: DateTime(2026, 10, 5),
-              showWeekend: false,
+              weekendMode: ScheduleWeekendMode.automatic,
               weekendNoticeDismissed: dismissed,
               onDismissWeekendNotice: () => setState(() => dismissed = true),
               onRestoreExamTimeAxis: () => restored = true,
@@ -169,16 +174,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.text('本周有周末补课和考试，已临时显示周末课表'), findsOneWidget);
+    final combinedNotice = find.text('本周有周末课程、补课和考试，已临时显示周末课表');
+    expect(combinedNotice, findsOneWidget);
     await tester.ensureVisible(find.text('重新获取作息'));
     await tester.tap(find.text('重新获取作息'));
     expect(restored, isTrue);
-    final close = find.byTooltip('关闭全部周末补课提示');
+    final close = find.byTooltip('关闭周末课程和补课提示');
     await tester.ensureVisible(close);
     await tester.tap(close);
     await tester.pumpAndSettle();
     expect(find.text('本周有周末考试，已临时显示周末'), findsOneWidget);
-    expect(find.text('本周有周末补课和考试，已临时显示周末课表'), findsNothing);
+    expect(combinedNotice, findsNothing);
     expect(
       tester
           .widget<ScheduleCourseGrid>(find.byType(ScheduleCourseGrid))
@@ -186,6 +192,123 @@ void main() {
       isTrue,
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('周末列数跟随个人课程、调休与三态偏好', (tester) async {
+    final monday = DateTime(2026, 10, 5);
+    final week = _week('1', monday);
+    final source = _week('2', DateTime(2026, 10, 12))..eventList!.clear();
+    final ordinary = EventItem(weekDay: '6', eventName: '普通周末课');
+    final custom = EventItem(weekDay: '7', eventName: '自定义周末课', eventType: '3');
+    final shifted = EventItem(weekDay: '7', eventName: '调到工作日的课程');
+    final makeup = EventItem(weekDay: '1', eventName: '实际补课');
+    final weekCache = {1: week};
+
+    AcademicCalendarSnapshot calendar(List<AcademicCalendarDay> days) =>
+        AcademicCalendarSnapshot(
+          schemaVersion: 1,
+          yearTerm: '2026-2027-1',
+          revision: 'r1',
+          generatedAt: monday,
+          complete: true,
+          days: days,
+        );
+
+    final saturdayMakeup = AcademicCalendarDay(
+      date: DateTime(2026, 10, 10),
+      kind: AcademicCalendarDayKind.teachingDay,
+      label: '周六按周一上课',
+      scheduleDate: DateTime(2026, 10, 12),
+    );
+    final sundayHoliday = AcademicCalendarDay(
+      date: DateTime(2026, 10, 11),
+      kind: AcademicCalendarDayKind.holiday,
+      label: '停课',
+    );
+    final moveToFriday = AcademicCalendarDay(
+      date: DateTime(2026, 10, 9),
+      kind: AcademicCalendarDayKind.teachingDay,
+      label: '周五按原周日上课',
+      scheduleDate: DateTime(2026, 10, 11),
+    );
+
+    Future<ScheduleCourseGrid> render({
+      ScheduleWeekendMode mode = ScheduleWeekendMode.automatic,
+      List<AcademicCalendarDay> days = const [],
+      required bool showsWeekend,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SchedulePageView(
+              pageController: null,
+              onPageChanged: (_) {},
+              onScrollActivityChanged: (_) {},
+              weekList: const ['1'],
+              weekCache: weekCache,
+              todayDate: monday,
+              weekendMode: mode,
+              weekendNoticeDismissed: false,
+              onDismissWeekendNotice: () {},
+              academicCalendar: calendar(days),
+              onBoundaryMessage: (_) {},
+              currentWeekIndex: 0,
+              onEditCourse: (_) async {},
+              onDeleteCourse: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final header = tester.widget<ScheduleHeader>(find.byType(ScheduleHeader));
+      final grid = tester.widget<ScheduleCourseGrid>(
+        find.byType(ScheduleCourseGrid),
+      );
+      expect(header.showWeekend, showsWeekend);
+      expect(grid.showWeekend, showsWeekend);
+      return grid;
+    }
+
+    final notice = find.textContaining('已临时显示周末');
+    await render(showsWeekend: false, days: [saturdayMakeup]);
+    expect(notice, findsNothing);
+    weekCache[2] = source;
+    await render(showsWeekend: false, days: [saturdayMakeup]);
+    expect(notice, findsNothing);
+    source.eventList!.add(makeup);
+    await render(showsWeekend: true, days: [saturdayMakeup]);
+    expect(find.text('本周有周末补课，已临时显示周末课表'), findsOneWidget);
+
+    week.eventList!.add(ordinary);
+    await render(showsWeekend: true);
+    expect(find.text('本周有周末课程，已临时显示周末课表'), findsOneWidget);
+    week.eventList!
+      ..remove(ordinary)
+      ..add(custom);
+    await render(showsWeekend: true);
+    final hiddenGrid = await render(
+      showsWeekend: false,
+      mode: ScheduleWeekendMode.alwaysHide,
+    );
+    expect(notice, findsNothing);
+    expect(find.text('自定义周末课'), findsNothing);
+    expect(hiddenGrid.events, contains(same(custom)));
+    expect(week.eventList, contains(same(custom)));
+    week.eventList!
+      ..remove(custom)
+      ..add(shifted);
+
+    final shiftedGrid = await render(
+      showsWeekend: false,
+      days: [sundayHoliday, moveToFriday],
+    );
+    expect(find.text('调到工作日的课程'), findsOneWidget);
+    expect(shiftedGrid.disabledEvents, contains(same(shifted)));
+    expect(notice, findsNothing);
+    week.eventList!.remove(shifted);
+    await render(showsWeekend: false);
+    await render(showsWeekend: true, mode: ScheduleWeekendMode.alwaysShow);
+    expect(notice, findsNothing);
   });
 
   for (final boldText in [false, true]) {
@@ -217,7 +340,7 @@ void main() {
               weekList: const ['1'],
               weekCache: {1: week},
               todayDate: DateTime(2026, 10, 5),
-              showWeekend: true,
+              weekendMode: ScheduleWeekendMode.alwaysShow,
               weekendNoticeDismissed: false,
               onDismissWeekendNotice: () {},
               timeInfoList: [
@@ -284,7 +407,7 @@ void main() {
             weekList: const ['1', '2'],
             weekCache: const {},
             todayDate: DateTime(2026, 9, 29),
-            showWeekend: true,
+            weekendMode: ScheduleWeekendMode.alwaysShow,
             weekendNoticeDismissed: false,
             onDismissWeekendNotice: () {},
             onBoundaryMessage: (_) {},
@@ -339,7 +462,7 @@ void main() {
             weekList: const ['1', '2'],
             weekCache: {1: normal, 2: makeup},
             todayDate: DateTime(2026, 9, 29),
-            showWeekend: false,
+            weekendMode: ScheduleWeekendMode.automatic,
             weekendNoticeDismissed: false,
             onDismissWeekendNotice: () => noticeDismissed = true,
             academicCalendar: calendar,
@@ -377,7 +500,7 @@ void main() {
     );
     expect(makeupGrid.width! / 7, greaterThanOrEqualTo(52));
     expect(makeupGrid.width, greaterThan(normalGrid.width!));
-    final close = find.byTooltip('关闭全部周末补课提示');
+    final close = find.byTooltip('关闭周末课程和补课提示');
     expect(tester.getRect(close).right, lessThanOrEqualTo(360));
     await tester.ensureVisible(close);
     expect(tester.getSize(close).width, greaterThanOrEqualTo(48));

@@ -51,10 +51,10 @@ void main() {
     };
     SharedPreferences.setMockInitialValues(queryPrefs);
     final source = await SharedPreferences.getInstance();
-    expect(
-      AppBackupService.collectSettingsForTesting(source, 'source'),
-      isEmpty,
-    );
+    expect(AppBackupService.collectSettingsForTesting(source, 'source'), {
+      ScheduleSettingsManager.weekendModeKey:
+          ScheduleWeekendMode.automatic.name,
+    });
 
     SharedPreferences.setMockInitialValues({});
     final target = await SharedPreferences.getInstance();
@@ -65,9 +65,9 @@ void main() {
         sourceAccount: 'source',
         account: 'target',
       ),
-      0,
+      1,
     );
-    expect(target.getKeys(), isEmpty);
+    expect(target.getKeys(), {ScheduleSettingsManager.weekendModeKey});
   });
 
   test('课表配色与背景不透明度语义版本可完整备份恢复', () async {
@@ -126,7 +126,7 @@ void main() {
       account: 'target-account',
     );
 
-    expect(restoredCount, 5);
+    expect(restoredCount, 6);
     expect(targetPreferences.getDouble('schedule_grid_line_opacity'), 0.65);
 
     final manager = ScheduleSettingsManager();
@@ -167,7 +167,7 @@ void main() {
       account: 'target-account',
     );
 
-    expect(restoredCount, 2);
+    expect(restoredCount, 3);
     expect(
       targetPreferences.getBool(
         ScheduleSettingsManager.defaultReminderAtStartKey,
@@ -182,5 +182,57 @@ void main() {
       targetPreferences.getBool('course_reminder_permission_granted'),
       isNull,
     );
+  });
+
+  test('备份导出周末三态并从旧偏好和无键备份恢复', () async {
+    const key = ScheduleSettingsManager.weekendModeKey;
+    const legacyKey = ScheduleSettingsManager.legacyShowWeekendKey;
+    for (final mode in ScheduleWeekendMode.values) {
+      SharedPreferences.setMockInitialValues({key: mode.name, legacyKey: true});
+      final source = await SharedPreferences.getInstance();
+      final backup = AppBackupService.collectSettingsForTesting(
+        source,
+        'source',
+      );
+      expect(backup, {key: mode.name});
+      SharedPreferences.setMockInitialValues({
+        key: 'alwaysShow',
+        legacyKey: true,
+      });
+      final target = await SharedPreferences.getInstance();
+      expect(
+        await AppBackupService.restoreSettingsForTesting(
+          prefs: target,
+          settings: backup,
+          sourceAccount: 'source',
+          account: 'target',
+        ),
+        1,
+      );
+      expect(ScheduleSettingsManager.readWeekendMode(target), mode);
+      expect(target.containsKey(legacyKey), isFalse);
+    }
+
+    for (final (settings, expected)
+        in <(Map<String, Object>, ScheduleWeekendMode)>[
+          ({legacyKey: true}, ScheduleWeekendMode.alwaysShow),
+          ({legacyKey: false}, ScheduleWeekendMode.automatic),
+          ({}, ScheduleWeekendMode.automatic),
+          ({key: 'invalid'}, ScheduleWeekendMode.alwaysHide),
+        ]) {
+      SharedPreferences.setMockInitialValues({key: 'alwaysHide'});
+      final target = await SharedPreferences.getInstance();
+      await AppBackupService.restoreSettingsForTesting(
+        prefs: target,
+        settings: settings,
+        sourceAccount: 'source',
+        account: 'target',
+      );
+      expect(
+        ScheduleSettingsManager.readWeekendMode(target),
+        expected,
+        reason: '$settings',
+      );
+    }
   });
 }

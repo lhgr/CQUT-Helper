@@ -3,8 +3,10 @@ import 'package:cqut_helper/manager/credential_store.dart';
 import 'package:cqut_helper/manager/onboarding_manager.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/pages/Login/ForgetPassword.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -182,6 +184,7 @@ class _LoginPageState extends State<LoginPage> {
     final colorScheme = theme.colorScheme;
 
     return Scaffold(
+      backgroundColor: AppTheme.pageBackground(context),
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) => SingleChildScrollView(
@@ -222,8 +225,8 @@ class _LoginPageState extends State<LoginPage> {
                           textAlign: TextAlign.center,
                           style: theme.textTheme.headlineMedium,
                         ),
-                        const SizedBox(height: 24),
-                        Card(
+                        const SizedBox(height: AppTheme.groupSpacing),
+                        AppGroupSurface(
                           child: Padding(
                             padding: const EdgeInsets.all(20),
                             child: Column(
@@ -231,7 +234,9 @@ class _LoginPageState extends State<LoginPage> {
                               children: [
                                 Text(
                                   widget.reauthenticate ? '重新验证身份' : '统一身份认证',
-                                  style: theme.textTheme.titleLarge,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                                 const SizedBox(height: 8),
                                 Text(
@@ -327,9 +332,13 @@ class _LoginPageState extends State<LoginPage> {
                                 ),
                                 if (_loginError != null) ...[
                                   const SizedBox(height: 8),
-                                  Text(
-                                    _loginError!,
-                                    style: TextStyle(color: colorScheme.error),
+                                  Semantics(
+                                    liveRegion: true,
+                                    child: Text(
+                                      _loginError!,
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(color: colorScheme.error),
+                                    ),
                                   ),
                                 ],
                                 const SizedBox(height: 16),
@@ -353,6 +362,13 @@ class _LoginPageState extends State<LoginPage> {
                                         : '登录',
                                   ),
                                 ),
+                                if (widget.reauthenticate)
+                                  TextButton(
+                                    onPressed: _isLoading
+                                        ? null
+                                        : () => Navigator.of(context).pop(),
+                                    child: const Text('取消'),
+                                  ),
                               ],
                             ),
                           ),

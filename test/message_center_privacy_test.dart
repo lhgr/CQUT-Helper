@@ -30,7 +30,30 @@ void main() {
         expect(find.textContaining('本机记录与同步变更'), findsOneWidget);
         await tester.tap(find.text('教务查询服务'));
         await tester.pumpAndSettle();
-        expect(find.text('调课通知增强'), findsOneWidget);
+        final notices = find.widgetWithText(SwitchListTile, '调课通知增强');
+        final exams = find.widgetWithText(SwitchListTile, '考试安排');
+        expect(
+          tester.getTopLeft(notices).dy,
+          lessThan(tester.getTopLeft(exams).dy),
+        );
+        await tester.tap(notices);
+        await tester.pumpAndSettle();
+        expect(find.text('教务查询服务隐私说明'), findsOneWidget);
+        final scroll = find.byType(Scrollable).first;
+        await tester.scrollUntilVisible(
+          find.text('确认同意'),
+          180,
+          scrollable: scroll,
+        );
+        await tester.drag(scroll, const Offset(0, -140));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(CheckboxListTile));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('确认同意'));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(find.text('调课通知增强未开启'), findsNothing);
       }
     });
   }

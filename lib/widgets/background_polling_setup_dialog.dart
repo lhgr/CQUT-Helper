@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/utils/android_background_restrictions.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:material_ui/material_ui.dart';
@@ -96,26 +97,30 @@ class _BackgroundPollingSetupDialogState
     return PopScope(
       canPop: !_opening,
       child: AlertDialog(
+        scrollable: true,
+        actionsOverflowButtonSpacing: 8,
+        actionsPadding: AppTheme.pagePadding.copyWith(top: 12),
         title: Text(switch (_step) {
           _SetupStep.battery => '1. 设置省电策略',
           _SetupStep.autoStart => '2. 设置自启动',
           _SetupStep.finish => '后台运行设置',
         }),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(content),
-              if (_error != null) ...[
-                const SizedBox(height: 12),
-                Text(
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(content),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Semantics(
+                liveRegion: true,
+                child: Text(
                   _error!,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-              ],
+              ),
             ],
-          ),
+          ],
         ),
         actions: [
           if (_step != _SetupStep.finish)

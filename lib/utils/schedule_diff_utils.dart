@@ -1,5 +1,6 @@
 import 'package:cqut_helper/model/class_schedule_model.dart';
 import 'package:cqut_helper/model/schedule_week_change.dart';
+import 'package:cqut_helper/utils/schedule_date.dart';
 
 List<ScheduleWeekChange> diffScheduleWeeks({
   required String weekNum,
@@ -109,27 +110,7 @@ String _formatEvent(EventItem e) {
 
 String _formatWeekday(String? raw) {
   final s = (raw ?? '').trim();
-  if (s.isEmpty) return '';
-  final v = int.tryParse(s);
-  if (v == null) {
-    if (s.length == 1) return '周$s';
-    if (s.startsWith('周')) return s;
-    return s;
-  }
-  return '周${_toChineseWeekday(v)}';
-}
-
-String _toChineseWeekday(int mondayBased) {
-  return switch (mondayBased) {
-    1 => '一',
-    2 => '二',
-    3 => '三',
-    4 => '四',
-    5 => '五',
-    6 => '六',
-    7 => '日',
-    _ => '一',
-  };
+  return ScheduleDate.weekdayLabel(s, fallback: s);
 }
 
 String _formatSessions(EventItem e) {

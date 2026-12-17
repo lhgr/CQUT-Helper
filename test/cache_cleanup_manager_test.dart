@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:cqut_helper/manager/background_image_temp_manager.dart';
 import 'package:cqut_helper/manager/cache_cleanup_manager.dart';
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -40,6 +41,21 @@ void main() {
       prefs.getString('schedule_notice_api_base_url'),
       'https://notice.example.com',
     );
+  });
+
+  test('清除课表缓存保留周末偏好', () async {
+    const key = ScheduleSettingsManager.weekendModeKey;
+    const legacyKey = ScheduleSettingsManager.legacyShowWeekendKey;
+    SharedPreferences.setMockInitialValues({
+      key: ScheduleWeekendMode.alwaysHide.name,
+      legacyKey: true,
+      'schedule_test_cache': 'cached schedule',
+    });
+    await CacheCleanupManager.clear({AppCacheType.timetable});
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.containsKey('schedule_test_cache'), isFalse);
+    expect(prefs.getString(key), ScheduleWeekendMode.alwaysHide.name);
+    expect(prefs.getBool(legacyKey), isTrue);
   });
 
   test('empty account never matches preference keys', () {

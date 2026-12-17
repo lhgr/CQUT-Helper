@@ -2,7 +2,9 @@ import 'package:cqut_helper/manager/schedule_message_center_manager.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/schedule_update_intents.dart';
 import 'package:cqut_helper/pages/Announcement/Announcement.dart';
-import 'package:cqut_helper/pages/Settings/app_settings_page.dart';
+import 'package:cqut_helper/pages/Settings/query_service_settings_page.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -95,9 +97,9 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
   }
 
   Future<void> _openQueryServiceSettings() async {
-    await openAppSettings(
+    await openQueryServiceFeature(
       context,
-      section: AppSettingsSection.queryService,
+      QueryServiceFeature.notices,
       userId: _userId,
     );
     if (mounted) await _load();
@@ -107,6 +109,7 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('清空调课记录？'),
         content: const Text('只会删除本机消息历史，不会修改学校课表。'),
         actions: [
@@ -115,6 +118,10 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
             child: const Text('取消'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('清空'),
           ),
@@ -141,8 +148,10 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('消息中心'),
+      backgroundColor: AppTheme.pageBackground(context),
+      appBar: AppTheme.pageAppBar(
+        context,
+        '消息中心',
         actions: [
           if (_records.any((record) => !record.read))
             IconButton(
@@ -172,40 +181,39 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
               onRefresh: () => _load(),
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                padding: AppTheme.pagePadding,
                 children: [
-                  if (_error != null)
-                    ListTile(
-                      title: Text(_error!),
-                      trailing: TextButton(
-                        onPressed: _load,
-                        child: const Text('重试'),
-                      ),
+                  if (_error case final error?) ...[
+                    AppGroup(
+                      children: [
+                        AppGroupTile(
+                          icon: Icons.sync_problem_outlined,
+                          title: '重试',
+                          subtitle: error,
+                          onTap: _load,
+                        ),
+                      ],
                     ),
-                  Card(
-                    clipBehavior: Clip.antiAlias,
-                    child: ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 4,
-                      ),
-                      leading: const Icon(Icons.campaign_outlined),
-                      title: const Text('应用公告'),
-                      subtitle: const Text('版本与服务通知'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const AnnouncementListPage(),
+                    const SizedBox(height: AppTheme.groupSpacing),
+                  ],
+                  AppGroup(
+                    children: [
+                      AppGroupTile(
+                        icon: Icons.campaign_outlined,
+                        iconColor: Colors.amber,
+                        title: '应用公告',
+                        subtitle: '版本与服务通知',
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const AnnouncementListPage(),
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppTheme.groupSpacing),
                   if (!_noticeEnhancementEnabled) ...[
-                    Card(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainerHighest,
+                    AppGroupSurface(
                       child: Padding(
                         padding: const EdgeInsets.all(16),
                         child: Column(
@@ -231,7 +239,7 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppTheme.groupSpacing),
                   ],
                   Text(
                     '课表变更记录',
@@ -248,7 +256,7 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
                   ],
                   const SizedBox(height: 12),
                   if (_records.isEmpty)
-                    Card(
+                    AppGroupSurface(
                       child: Padding(
                         padding: const EdgeInsets.all(20),
                         child: Center(child: Text('暂无课表变更记录')),
@@ -256,87 +264,93 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
                     )
                   else
                     ..._records.map(
-                      (record) => Card(
+                      (record) => Padding(
                         key: ValueKey('message-${record.id}'),
-                        margin: const EdgeInsets.only(bottom: 8),
-                        clipBehavior: Clip.antiAlias,
-                        child: ExpansionTile(
-                          key: PageStorageKey('message-${record.id}'),
-                          onExpansionChanged: (expanded) {
-                            if (expanded && !record.read) {
-                              _saveRead(
-                                record.id,
-                                () => ScheduleMessageCenterManager.markRead(
-                                  record.userId,
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: AppGroupSurface(
+                          child: ExpansionTile(
+                            key: PageStorageKey('message-${record.id}'),
+                            onExpansionChanged: (expanded) {
+                              if (expanded && !record.read) {
+                                _saveRead(
                                   record.id,
-                                ),
-                              );
-                            }
-                          },
-                          leading: record.read
-                              ? null
-                              : Semantics(
-                                  label: '未读',
-                                  child: Icon(
-                                    Icons.circle,
-                                    size: 10,
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .primary,
+                                  () => ScheduleMessageCenterManager.markRead(
+                                    record.userId,
+                                    record.id,
+                                  ),
+                                );
+                              }
+                            },
+                            leading: record.read
+                                ? const AppGroupIcon(
+                                    icon: Icons.event_note_outlined,
+                                  )
+                                : Semantics(
+                                    label: '未读',
+                                    child: AppGroupIcon(
+                                      icon: Icons.markunread_outlined,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary,
+                                    ),
+                                  ),
+                            tilePadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                            ),
+                            childrenPadding: const EdgeInsets.only(bottom: 4),
+                            title: Text(
+                              record.changes.length == 1
+                                  ? '第${record.changes.first.weekNum}周课表有变更'
+                                  : '${record.changes.length}周课表有变更',
+                            ),
+                            subtitle: Text(
+                              '${record.yearTerm.isEmpty ? '当前学期' : record.yearTerm} · ${_time(record.createdAt)}',
+                            ),
+                            children: [
+                              for (final change in record.changes)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    14,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '第${change.weekNum}周',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelLarge,
+                                      ),
+                                      const SizedBox(height: 4),
+                                      for (final line
+                                          in change.lines.isEmpty
+                                              ? const ['课表有更新，未能解析具体内容']
+                                              : change.lines)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 3,
+                                          ),
+                                          child: Text('· $line'),
+                                        ),
+                                      if (record.yearTerm.trim().isNotEmpty &&
+                                          (int.tryParse(change.weekNum) ?? 0) >
+                                              0)
+                                        TextButton(
+                                          onPressed: () =>
+                                              _openWeek(record, change.weekNum),
+                                          child: const Text('查看该周课表'),
+                                        )
+                                      else
+                                        const Text('该记录缺少学期或周次，无法定位课表'),
+                                    ],
                                   ),
                                 ),
-                          tilePadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
+                            ],
                           ),
-                          childrenPadding: const EdgeInsets.only(bottom: 4),
-                          title: Text(
-                            record.changes.length == 1
-                                ? '第${record.changes.first.weekNum}周课表有变更'
-                                : '${record.changes.length}周课表有变更',
-                          ),
-                          subtitle: Text(
-                            '${record.yearTerm.isEmpty ? '当前学期' : record.yearTerm} · ${_time(record.createdAt)}',
-                          ),
-                          children: [
-                            for (final change in record.changes)
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  0,
-                                  16,
-                                  14,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '第${change.weekNum}周',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelLarge,
-                                    ),
-                                    const SizedBox(height: 4),
-                                    for (final line
-                                        in change.lines.isEmpty
-                                            ? const ['课表有更新，未能解析具体内容']
-                                            : change.lines)
-                                      Padding(
-                                        padding: const EdgeInsets.only(top: 3),
-                                        child: Text('· $line'),
-                                      ),
-                                    if (record.yearTerm.trim().isNotEmpty &&
-                                        (int.tryParse(change.weekNum) ?? 0) > 0)
-                                      TextButton(
-                                        onPressed: () =>
-                                            _openWeek(record, change.weekNum),
-                                        child: const Text('查看该周课表'),
-                                      )
-                                    else
-                                      const Text('该记录缺少学期或周次，无法定位课表'),
-                                  ],
-                                ),
-                              ),
-                          ],
                         ),
                       ),
                     ),

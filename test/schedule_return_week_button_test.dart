@@ -41,19 +41,17 @@ void main() {
     });
   });
 
-  testWidgets('底部偏移使按钮避开外层导航栏', (tester) async {
+  testWidgets('返回本周按钮避开外层导航栏', (tester) async {
     const navigationBarHeight = 80.0;
     const navigationBarBottomInset = 8.0;
 
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          extendBody: true,
           body: Scaffold(
             floatingActionButton: ScheduleReturnWeekButton(
               onPressed: () {},
               transparentBackground: false,
-              bottomOffset: navigationBarHeight + navigationBarBottomInset,
             ),
           ),
           bottomNavigationBar: SafeArea(

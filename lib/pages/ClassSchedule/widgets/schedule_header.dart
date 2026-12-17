@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+
 import 'package:cqut_helper/model/academic_calendar_model.dart';
 import 'package:cqut_helper/model/class_schedule_model.dart';
 import 'package:cqut_helper/utils/academic_calendar_resolver.dart';
@@ -43,9 +44,13 @@ class ScheduleHeader extends StatelessWidget {
     final days = scheduleData.weekDayList ?? const <WeekDayItem>[];
     var result = 0.0;
     for (final day in showWeekend ? days : days.take(5)) {
+      final date = ScheduleDate.tryParseWeekDate(
+        day.weekDate,
+        reference: reference,
+      );
       final weekdayWidth = _measureText(
         context,
-        '周${day.weekDay}',
+        _weekdayLabel(day, date),
         theme.bodySmall?.copyWith(fontWeight: FontWeight.bold),
       ).width;
       var dateWidth = _measureText(
@@ -53,10 +58,6 @@ class ScheduleHeader extends StatelessWidget {
         day.weekDate ?? '',
         theme.labelSmall?.copyWith(fontSize: 10),
       ).width;
-      final date = ScheduleDate.tryParseWeekDate(
-        day.weekDate,
-        reference: reference,
-      );
       final resolved = date == null
           ? null
           : resolvedDays[academicCalendarDateKey(date)];
@@ -84,6 +85,12 @@ class ScheduleHeader extends StatelessWidget {
     }
     return result.ceilToDouble();
   }
+
+  static String _weekdayLabel(WeekDayItem day, DateTime? date) =>
+      ScheduleDate.weekdayLabel(
+        day.weekDay,
+        fallback: ScheduleDate.weekdayLabel(date?.weekday.toString()),
+      );
 
   final ScheduleData scheduleData;
   final DateTime todayDate;
@@ -114,11 +121,17 @@ class ScheduleHeader extends StatelessWidget {
     final weekDayList = showWeekend ? weekDayListAll : weekDayListAll.take(5);
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final secondaryInk = transparentBackground
+        ? colorScheme.onSurface
+        : colorScheme.onSurfaceVariant;
+    final todayInk = transparentBackground
+        ? colorScheme.onSurface
+        : colorScheme.onPrimaryContainer;
     final weekdayStyle = textTheme.bodySmall;
     final dateStyle = textTheme.labelSmall?.copyWith(fontSize: 10);
     final markerStyle = textTheme.labelSmall?.copyWith(fontSize: 9);
     final monthStyle = textTheme.labelSmall?.copyWith(
-      color: colorScheme.primary,
+      color: transparentBackground ? secondaryInk : colorScheme.primary,
       fontWeight: FontWeight.bold,
     );
 
@@ -161,10 +174,7 @@ class ScheduleHeader extends StatelessWidget {
               child: Text(
                 "${scheduleData.nowMonth}\n月",
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: colorScheme.primary,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: monthStyle,
               ),
             ),
           ),
@@ -192,7 +202,9 @@ class ScheduleHeader extends StatelessWidget {
                   child: Container(
                     decoration: isToday
                         ? BoxDecoration(
-                            color: colorScheme.primaryContainer.withAlpha(110),
+                            color: transparentBackground
+                                ? colorScheme.primaryContainer.withAlpha(110)
+                                : colorScheme.primaryContainer,
                             borderRadius: BorderRadius.vertical(
                               top: Radius.circular(8),
                             ),
@@ -206,14 +218,14 @@ class ScheduleHeader extends StatelessWidget {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Text(
-                            "周${day.weekDay}",
+                            _weekdayLabel(day, date),
                             style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(
                                   fontWeight: isToday
                                       ? FontWeight.bold
                                       : FontWeight.normal,
                                   color: isToday
-                                      ? colorScheme.primary
+                                      ? todayInk
                                       : colorScheme.onSurface,
                                 ),
                           ),
@@ -227,9 +239,7 @@ class ScheduleHeader extends StatelessWidget {
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(
                                       fontSize: 10,
-                                      color: isToday
-                                          ? colorScheme.primary
-                                          : colorScheme.onSurfaceVariant,
+                                      color: isToday ? todayInk : secondaryInk,
                                     ),
                               ),
                               if (marker != null) ...[
@@ -240,7 +250,11 @@ class ScheduleHeader extends StatelessWidget {
                                       ?.copyWith(
                                         fontSize: 9,
                                         fontWeight: FontWeight.bold,
-                                        color: resolved?.isHoliday == true
+                                        color: isToday
+                                            ? todayInk
+                                            : transparentBackground
+                                            ? secondaryInk
+                                            : resolved?.isHoliday == true
                                             ? colorScheme.error
                                             : colorScheme.primary,
                                       ),

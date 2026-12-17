@@ -1,7 +1,11 @@
+import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/model/class_schedule_model.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_app_bar.dart';
+import 'package:cqut_helper/pages/Settings/schedule_courses_settings_page.dart';
+import 'package:cqut_helper/pages/Settings/settings_schedule_scope.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets('普通字号周次在学期上方紧凑排列且自定义背景透过顶部', (tester) async {
@@ -243,10 +247,21 @@ void main() {
     expect(refreshCount, 1);
   });
 
-  testWidgets('不再显示独立课程管理入口', (tester) async {
-    var settingsOpened = false;
+  testWidgets('窄屏更多网格与完整课表设置共享正向显示选项', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 650));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    SharedPreferences.setMockInitialValues({
+      'schedule_card_hide_teacher': true,
+    });
+    const scope = SettingsScheduleScope(userId: '', yearTerm: '');
     await tester.pumpWidget(
       MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.5), boldText: true),
+          child: child!,
+        ),
         home: LayoutBuilder(
           builder: (context, constraints) => Scaffold(
             appBar: ScheduleAppBar(
@@ -257,7 +272,12 @@ void main() {
               currentWeekIndex: 0,
               currentScheduleData: ScheduleData(yearTerm: '2026-2027-1'),
               onRefresh: () {},
-              onSettings: () => settingsOpened = true,
+              onSettings: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      const ScheduleCoursesSettingsPage(scope: scope),
+                ),
+              ),
               onWeekPicker: () {},
               onTermPicker: () {},
             ),
@@ -268,12 +288,95 @@ void main() {
 
     await tester.tap(find.byTooltip('更多课表操作'));
     await tester.pumpAndSettle();
-    expect(find.text('课表操作'), findsOneWidget);
+    expect(find.text('更多'), findsOneWidget);
+    expect(find.text('全局课前提醒'), findsOneWidget);
     expect(find.text('添加自定义课程'), findsOneWidget);
+    expect(find.text('导出 ICS'), findsOneWidget);
     expect(find.text('课表设置'), findsOneWidget);
+    final weekend = find.text('周末');
+    final time = find.text('节次时间');
+    final location = find.text('上课地点');
+    final teacher = find.text('授课老师');
+    Finder tile(Finder text) => find
+        .ancestor(
+          of: text,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Semantics && widget.properties.button == true,
+          ),
+        )
+        .first;
+    final weekendOrigin = tester.getTopLeft(tile(weekend));
+    final timeOrigin = tester.getTopLeft(tile(time));
+    final locationOrigin = tester.getTopLeft(tile(location));
+    final teacherOrigin = tester.getTopLeft(tile(teacher));
+    expect(weekendOrigin.dy, timeOrigin.dy);
+    expect(locationOrigin.dy, teacherOrigin.dy);
+    expect(weekendOrigin.dy, lessThan(locationOrigin.dy));
+    expect(weekendOrigin.dx, lessThan(timeOrigin.dx));
+    expect(locationOrigin.dx, lessThan(teacherOrigin.dx));
+    for (final title in [time, location, teacher]) {
+      expect(tester.getSize(title).height, tester.getSize(weekend).height);
+    }
+    final addAction = find.widgetWithText(TextButton, '添加自定义课程');
+    final exportAction = find.widgetWithText(TextButton, '导出 ICS');
+    expect(tester.getCenter(addAction).dx, tester.getCenter(exportAction).dx);
+    expect(
+      tester.getCenter(addAction).dy,
+      lessThan(tester.getCenter(exportAction).dy),
+    );
+    expect(tester.takeException(), isNull);
+
+    bool selected(Finder text) =>
+        tester.widget<Semantics>(tile(text)).properties.toggled!;
+    expect(find.text('自动'), findsOneWidget);
+    await tester.tap(weekend);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('始终显示'));
+    await tester.pumpAndSettle();
+    expect(find.text('始终显示'), findsOneWidget);
+    expect(selected(time), isTrue);
+    expect(selected(location), isTrue);
+    expect(selected(teacher), isFalse);
+
+    await tester.tap(teacher);
+    await tester.tap(location);
+    await tester.pumpAndSettle();
+    expect(selected(teacher), isTrue);
+    expect(selected(location), isFalse);
 
     await tester.tap(find.text('课表设置'));
     await tester.pumpAndSettle();
-    expect(settingsOpened, isTrue);
+    final teacherSwitch = find.widgetWithText(SwitchListTile, '授课老师');
+    final locationSwitch = find.widgetWithText(SwitchListTile, '上课地点');
+    expect(tester.widget<SwitchListTile>(teacherSwitch).value, isTrue);
+    expect(tester.widget<SwitchListTile>(locationSwitch).value, isFalse);
+    expect(find.text('始终显示'), findsOneWidget);
+    await tester.ensureVisible(weekend);
+    await tester.tap(weekend);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('始终隐藏'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(teacherSwitch);
+    await tester.tap(teacherSwitch);
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('更多课表操作'));
+    await tester.pumpAndSettle();
+    expect(selected(teacher), isFalse);
+    expect(selected(location), isFalse);
+    expect(find.text('始终隐藏'), findsOneWidget);
+    final manager = ScheduleSettingsManager();
+    await manager.loadDisplayOptions();
+    expect(
+      manager.displayOptionEnabled(ScheduleDisplayOption.teacher),
+      isFalse,
+    );
+    expect(
+      manager.displayOptionEnabled(ScheduleDisplayOption.location),
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
   });
 }

@@ -2,6 +2,8 @@ import 'package:cqut_helper/api/update/update_api.dart';
 import 'package:cqut_helper/manager/update_manager.dart';
 import 'package:cqut_helper/pages/Mine/mine_about_dialog.dart';
 import 'package:cqut_helper/utils/ios_release.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -35,65 +37,79 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final background = AppTheme.pageBackground(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('关于应用')),
+      backgroundColor: background,
+      appBar: AppBar(backgroundColor: background, title: const Text('关于应用')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          Center(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(18),
-              child: Image.asset(
-                'lib/assets/Icon.png',
-                width: 64,
-                height: 64,
-                fit: BoxFit.cover,
-                color: Theme.of(context).colorScheme.primary,
-                colorBlendMode: BlendMode.srcIn,
+          AppGroup(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(18),
+                      child: Image.asset(
+                        'lib/assets/Icon.png',
+                        width: 64,
+                        height: 64,
+                        fit: BoxFit.cover,
+                        color: theme.colorScheme.primary,
+                        colorBlendMode: BlendMode.srcIn,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'CQUT Helper',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _version.isEmpty ? '正在读取版本…' : '版本 $_version',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
+            ],
           ),
-          const SizedBox(height: 12),
-          Text(
-            'CQUT Helper',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.headlineSmall,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            _version.isEmpty ? '正在读取版本…' : '版本 $_version',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 24),
-          Card(
-            elevation: 0,
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.system_update),
-                  title: Text(_isCheckingUpdate ? '检查中…' : '检查更新'),
-                  trailing: _isCheckingUpdate
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
+          const SizedBox(height: 10),
+          AppGroup(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: FilledButton.tonalIcon(
+                  onPressed: _isCheckingUpdate ? null : _checkForUpdate,
+                  icon: _isCheckingUpdate
+                      ? const SizedBox.square(
+                          dimension: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.chevron_right),
-                  onTap: _isCheckingUpdate ? null : _checkForUpdate,
+                      : const Icon(Icons.system_update_outlined),
+                  label: Text(_isCheckingUpdate ? '检查中…' : '检查更新'),
                 ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.info_outline),
-                  title: const Text('项目与开源'),
-                  subtitle: const Text('查看项目主页和开源地址'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => showMineAboutDialog(context),
-                ),
-              ],
-            ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          AppGroup(
+            children: [
+              AppGroupTile(
+                icon: Icons.code_rounded,
+                iconColor: Colors.indigo,
+                title: '项目与开源',
+                subtitle: '项目主页与源代码',
+                onTap: () => showMineAboutDialog(context),
+              ),
+            ],
           ),
         ],
       ),

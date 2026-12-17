@@ -1,5 +1,7 @@
 import 'package:cqut_helper/manager/schedule_customization_manager.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 class HiddenCoursesSheet extends StatefulWidget {
@@ -109,7 +111,7 @@ class _HiddenCoursesSheetState extends State<HiddenCoursesSheet> {
                   Expanded(
                     child: Text(
                       '已隐藏课程',
-                      style: Theme.of(context).textTheme.titleMedium,
+                      style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
                   IconButton(
@@ -159,30 +161,30 @@ class _HiddenCoursesSheetState extends State<HiddenCoursesSheet> {
                       ),
                     );
                   }
-                  return ListView.separated(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
-                    itemCount: courses.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final course = courses[index];
-                      final restoring = _restoring.contains(
-                        course.preference.courseKey,
-                      );
-                      final details = [
-                        if (course.teacher.isNotEmpty) course.teacher,
-                        if (course.location.isNotEmpty) course.location,
-                      ].join(' · ');
-                      return ListTile(
-                        leading: const Icon(Icons.visibility_off_outlined),
-                        title: Text(course.displayName),
-                        subtitle: details.isEmpty ? null : Text(details),
-                        trailing: TextButton(
-                          onPressed: restoring ? null : () => _restore(course),
-                          child: Text(restoring ? '恢复中' : '取消隐藏'),
-                        ),
-                      );
-                    },
+                  return SingleChildScrollView(
+                    padding: AppTheme.pagePadding,
+                    child: AppGroup(
+                      children: courses.map((course) {
+                        final restoring = _restoring.contains(
+                          course.preference.courseKey,
+                        );
+                        final details = [
+                          if (course.teacher.isNotEmpty) course.teacher,
+                          if (course.location.isNotEmpty) course.location,
+                        ].join(' · ');
+                        return AppGroupTile(
+                          icon: Icons.visibility_off_outlined,
+                          title: course.displayName,
+                          subtitle: details.isEmpty ? null : details,
+                          trailing: TextButton(
+                            onPressed: restoring
+                                ? null
+                                : () => _restore(course),
+                            child: Text(restoring ? '恢复中' : '取消隐藏'),
+                          ),
+                        );
+                      }).toList(),
+                    ),
                   );
                 },
               ),
@@ -204,6 +206,7 @@ Future<void> showHiddenCoursesSheet(
     useRootNavigator: true,
     showDragHandle: true,
     isScrollControlled: true,
+    backgroundColor: AppTheme.pageBackground(context),
     builder: (_) => HiddenCoursesSheet(userId: userId, yearTerm: yearTerm),
   );
 }

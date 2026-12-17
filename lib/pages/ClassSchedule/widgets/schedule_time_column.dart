@@ -24,12 +24,14 @@ class ScheduleTimeColumn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final foreground = transparentBackground
+        ? colors.onSurface
+        : colors.onSurfaceVariant;
     return Container(
       width: width,
       decoration: BoxDecoration(
-        color: transparentBackground
-            ? Colors.transparent
-            : Theme.of(context).colorScheme.surface,
+        color: transparentBackground ? Colors.transparent : colors.surface,
         border: showGridLines
             ? Border(
                 right: BorderSide(
@@ -65,26 +67,17 @@ class ScheduleTimeColumn extends StatelessWidget {
                   if (start != null)
                     Text(
                       start,
-                      style: TextStyle(
-                        fontSize: 8,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                      style: TextStyle(fontSize: 8, color: foreground),
                     ),
                   Text(
                     "$sessionNum",
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      color: foreground,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   if (end != null)
-                    Text(
-                      end,
-                      style: TextStyle(
-                        fontSize: 8,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
+                    Text(end, style: TextStyle(fontSize: 8, color: foreground)),
                 ],
               ),
             ),

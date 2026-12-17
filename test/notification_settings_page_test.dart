@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cqut_helper/manager/course_reminder_scheduler.dart';
+import 'package:cqut_helper/pages/Settings/class_reminder_quick_tile.dart';
 import 'package:cqut_helper/pages/Settings/notification_settings_page.dart';
 import 'package:cqut_helper/pages/Settings/settings_schedule_scope.dart';
 import 'package:cqut_helper/utils/course_reminder_mode.dart';
@@ -114,6 +115,67 @@ void main() {
     CourseReminderMode.debugIsAndroidOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+  });
+
+  testWidgets('快捷提醒缺少授权时直达说明，返回后读权限并允许开关', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      ScheduleSettingsManager.defaultReminderMinutesKey: 37,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    var permissionGranted = false;
+    var cancelled = 0;
+    mockStatus(
+      notificationGranted: false,
+      statusBuilder: () => {
+        'supported': true,
+        'notificationGranted': permissionGranted,
+        'exactAlarmGranted': true,
+      },
+      onRestore: () => cancelled++,
+    );
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: ClassReminderQuickTile())),
+    );
+    await tester.pumpAndSettle();
+
+    const enabledKey = ScheduleSettingsManager.remindersEnabledKey;
+    final quickSwitch = find.widgetWithText(SwitchListTile, '全局课前提醒');
+    final fullSwitch = find.widgetWithText(SwitchListTile, '课前提醒');
+    final authorization = find.text('去授权');
+    expect(quickSwitch, findsNothing);
+    await tester.tap(authorization);
+    await tester.pumpAndSettle();
+    expect(find.text('通知权限'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(fullSwitch).value, isFalse);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(authorization, findsOneWidget);
+    expect(prefs.getBool(enabledKey), isNull);
+
+    await tester.tap(authorization);
+    await tester.pumpAndSettle();
+    permissionGranted = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('通知权限'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(quickSwitch).value, isFalse);
+    await tester.tap(find.text('全局课前提醒'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(quickSwitch).value, isTrue);
+
+    permissionGranted = false;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(quickSwitch, findsNothing);
+    expect(authorization, findsOneWidget);
+    final previousCancellations = cancelled;
+    await tester.tap(find.text('关闭提醒'));
+    await tester.pumpAndSettle();
+    expect(prefs.getBool(enabledKey), isFalse);
+    expect(cancelled, previousCancellations + 1);
+    expect(prefs.getInt(ScheduleSettingsManager.defaultReminderMinutesKey), 37);
   });
 
   testWidgets('窄屏两倍文字把必要权限操作放在文字下方', (tester) async {

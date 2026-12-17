@@ -9,6 +9,7 @@ import 'package:cqut_helper/pages/Login/ForgetPassword.dart';
 import 'package:cqut_helper/pages/Mine/Mine.dart';
 import 'package:cqut_helper/pages/Mine/mine_user_info_card.dart';
 import 'package:cqut_helper/pages/Mine/mine_user_info_loader.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -262,7 +263,10 @@ void main() {
     expect(find.text('缓存同学'), findsOneWidget);
     expect(find.text('正在显示已保存的个人信息'), findsOneWidget);
     final feedback = find
-        .ancestor(of: find.text('个人信息更新失败，请重试'), matching: find.byType(Card))
+        .ancestor(
+          of: find.text('个人信息更新失败，请重试'),
+          matching: find.byType(AppGroupSurface),
+        )
         .first;
     expect(
       tester.getTopLeft(feedback).dy -

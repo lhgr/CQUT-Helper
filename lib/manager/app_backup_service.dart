@@ -6,6 +6,7 @@ import 'package:cqut_helper/manager/schedule_customization_manager.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/schedule_update_worker.dart';
 import 'package:cqut_helper/manager/theme_manager.dart';
+import 'package:cqut_helper/utils/preference_writes.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -39,7 +40,6 @@ class AppBackupService {
   static const int currentVersion = 1;
 
   static const Set<String> _allowedSettings = {
-    'schedule_show_weekend',
     'schedule_time_info_enabled',
     'schedule_course_reminders_enabled',
     'schedule_default_reminder_minutes',
@@ -110,14 +110,16 @@ class AppBackupService {
     final prefs = await SharedPreferences.getInstance();
     final account = (prefs.getString('account') ?? '').trim();
     if (account.isEmpty) throw StateError('请先登录后再恢复');
-    final settings = (root['settings'] as Map?)?.cast<String, dynamic>() ?? {};
+    final settings = (root['settings'] as Map?)?.cast<String, dynamic>();
     final sourceAccount = (root['sourceAccount'] ?? '').toString().trim();
-    final restoredSettings = await _restoreSettings(
-      prefs: prefs,
-      settings: settings,
-      sourceAccount: sourceAccount,
-      account: account,
-    );
+    final restoredSettings = settings == null
+        ? 0
+        : await _restoreSettings(
+            prefs: prefs,
+            settings: settings,
+            sourceAccount: sourceAccount,
+            account: account,
+          );
     final rawCourses = root['coursePreferences'];
     final courses = rawCourses is List
         ? rawCourses
@@ -128,6 +130,7 @@ class AppBackupService {
     final restoredCourses = await ScheduleCustomizationManager.instance
         .importCoursePreferences(userId: account, rows: courses);
     CourseColorAssignmentManager.instance.resetInMemoryCache();
+    ScheduleSettingsManager.displayOptionsEpoch.value++;
     ScheduleSettingsManager.settingsEpoch.value++;
     ScheduleSettingsManager.experienceEpoch.value++;
     await ThemeManager().init();
@@ -157,7 +160,10 @@ class AppBackupService {
     SharedPreferences prefs,
     String account,
   ) {
-    final settings = <String, Object?>{};
+    final settings = <String, Object?>{
+      ScheduleSettingsManager.weekendModeKey:
+          ScheduleSettingsManager.readWeekendMode(prefs).name,
+    };
     final colorPrefix = 'schedule_course_color_map_v1_$account|';
     final messageKey = 'schedule_message_history_v1_$account';
     for (final key in prefs.getKeys()) {
@@ -177,6 +183,19 @@ class AppBackupService {
     required String account,
   }) async {
     var restoredSettings = 0;
+    const modeKey = ScheduleSettingsManager.weekendModeKey;
+    const legacyKey = ScheduleSettingsManager.legacyShowWeekendKey;
+    final weekendMode =
+        settings.containsKey(modeKey) || settings.containsKey(legacyKey)
+        ? ScheduleWeekendMode.fromStored(settings[modeKey], settings[legacyKey])
+        : ScheduleWeekendMode.automatic;
+    if (weekendMode != null) {
+      await writePreferences(prefs, {
+        modeKey: weekendMode.name,
+        legacyKey: null,
+      });
+      restoredSettings++;
+    }
     for (final entry in settings.entries) {
       var key = entry.key;
       if (sourceAccount.isNotEmpty &&

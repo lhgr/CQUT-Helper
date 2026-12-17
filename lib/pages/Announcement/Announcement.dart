@@ -1,6 +1,8 @@
 import 'package:cqut_helper/manager/announcement_manager.dart';
 import 'package:cqut_helper/model/announcement_model.dart';
+import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/widgets/announcement_dialog.dart';
+import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
 class AnnouncementListPage extends StatefulWidget {
@@ -51,6 +53,7 @@ class _AnnouncementListPageState extends State<AnnouncementListPage> {
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return AlertDialog(
+                scrollable: true,
                 title: Text(item.title),
                 content: const SizedBox(
                   height: 112,
@@ -96,7 +99,8 @@ class _AnnouncementListPageState extends State<AnnouncementListPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('公告')),
+      backgroundColor: AppTheme.pageBackground(context),
+      appBar: AppTheme.pageAppBar(context, '公告'),
       body: RefreshIndicator(
         onRefresh: _refresh,
         child: FutureBuilder<AnnouncementListResult>(
@@ -123,9 +127,8 @@ class _AnnouncementListPageState extends State<AnnouncementListPage> {
                 final text = announcementFailureDisplayText(failure);
                 return ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(16),
+                  padding: AppTheme.pagePadding,
                   children: [
-                    const SizedBox(height: 112),
                     _AnnouncementState(
                       icon: Icons.cloud_off_outlined,
                       title: '公告暂时无法加载',
@@ -136,9 +139,8 @@ class _AnnouncementListPageState extends State<AnnouncementListPage> {
               }
               return ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
+                padding: AppTheme.pagePadding,
                 children: const [
-                  SizedBox(height: 112),
                   _AnnouncementState(
                     icon: Icons.campaign_outlined,
                     title: '暂无公告',
@@ -149,31 +151,21 @@ class _AnnouncementListPageState extends State<AnnouncementListPage> {
             }
 
             return ListView.separated(
-              padding: const EdgeInsets.all(16),
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: AppTheme.pagePadding,
               itemCount: items.length + (showFailureBanner ? 1 : 0),
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
+              separatorBuilder: (_, _) =>
+                  const SizedBox(height: AppTheme.groupSpacing),
               itemBuilder: (context, index) {
                 if (showFailureBanner && index == 0) {
                   final text = announcementFailureDisplayText(failure);
-                  return Card(
-                    elevation: 0,
-                    color: Theme.of(context)
-                        .colorScheme
-                        .surfaceContainerHighest,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                    ),
+                  return AppGroupSurface(
                     child: Padding(
                       padding: const EdgeInsets.all(16),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(
-                            Icons.info_outline,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurfaceVariant,
-                          ),
+                          const AppGroupIcon(icon: Icons.info_outline),
                           const SizedBox(width: 12),
                           Expanded(child: Text(text)),
                         ],
@@ -183,54 +175,13 @@ class _AnnouncementListPageState extends State<AnnouncementListPage> {
                 }
 
                 final item = items[showFailureBanner ? index - 1 : index];
-                return Card(
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    side: BorderSide(
-                      color: Theme.of(context).colorScheme.outlineVariant,
-                      width: 1,
-                    ),
-                  ),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(20),
+                return AppGroupSurface(
+                  child: AppGroupTile(
+                    icon: Icons.campaign_outlined,
+                    iconColor: Colors.amber,
+                    title: item.title,
+                    subtitle: _formatTime(item.updatedAt),
                     onTap: () => _openDetail(item),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  item.title,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleMedium,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  _formatTime(item.updatedAt),
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurfaceVariant,
-                                      ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Icon(
-                            Icons.chevron_right,
-                            color: Theme.of(context).colorScheme.outline,
-                          ),
-                        ],
-                      ),
-                    ),
                   ),
                 );
               },
@@ -255,25 +206,8 @@ class _AnnouncementState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            Icon(icon, color: colors.onSurfaceVariant, size: 28),
-            const SizedBox(height: 12),
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(color: colors.onSurfaceVariant),
-            ),
-          ],
-        ),
-      ),
+    return AppGroupSurface(
+      child: AppGroupTile(icon: icon, title: title, subtitle: message),
     );
   }
 }

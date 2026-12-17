@@ -5,7 +5,6 @@ import 'package:cqut_helper/model/class_schedule_model.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_background.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_course_card.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_header.dart';
-import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/theme/app_theme_catalog.dart';
 import 'package:cqut_helper/theme/schedule_course_card_theme.dart';
 import 'package:cqut_helper/theme/schedule_grid_line_theme.dart';
@@ -13,13 +12,13 @@ import 'package:material_ui/material_ui.dart';
 
 class ScheduleLayoutPreview extends StatelessWidget {
   final ScheduleLayoutSettings settings;
-  final bool showWeekend;
+  final ScheduleWeekendMode weekendMode;
   final bool timeInfoEnabled;
 
   const ScheduleLayoutPreview({
     super.key,
     required this.settings,
-    required this.showWeekend,
+    required this.weekendMode,
     required this.timeInfoEnabled,
   });
 
@@ -35,29 +34,17 @@ class ScheduleLayoutPreview extends StatelessWidget {
       appBrightness: appTheme.brightness,
       hasBackground: backgroundFile != null,
     );
-    final previewInterfaceTheme =
-        AppThemeCatalog.maybeOf(context)?.themeFor(brightness) ??
-        (brightness == Brightness.dark
-            ? AppTheme.dark(
-                ColorScheme.fromSeed(
-                  seedColor: appTheme.colorScheme.primary,
-                  brightness: Brightness.dark,
-                ),
-              )
-            : AppTheme.light(
-                ColorScheme.fromSeed(seedColor: appTheme.colorScheme.primary),
-              ));
-    final previewTheme = withAppScheduleCourseCardTheme(
-      interfaceTheme: previewInterfaceTheme,
-      appTheme: appTheme,
-    );
-
     return Theme(
-      data: previewTheme,
+      data: scheduleInterfaceTheme(context, brightness),
       child: Builder(
         builder: (context) {
           final cardTheme = Theme.of(context)
               .extension<ScheduleCourseCardTheme>()!;
+          final showWeekend = weekendMode.showsWeekend(
+            hasWeekendSchedule: _PreviewGrid._cards.any(
+              (card) => card.day >= DateTime.saturday,
+            ),
+          );
           final dayCount = showWeekend ? 7 : 5;
           final previewWeek = ScheduleData(
             nowMonth: '9',
@@ -100,67 +87,74 @@ class ScheduleLayoutPreview extends StatelessWidget {
                       fit: StackFit.expand,
                       children: [
                         ScheduleBackground(settings: settings),
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: SizedBox(
-                            width: _timeWidth + gridWidth,
-                            child: Column(
-                              children: [
-                                ScheduleHeader(
-                                  key: const ValueKey(
-                                    'schedule-layout-preview-header',
+                        Padding(
+                          padding: const EdgeInsets.only(
+                            bottom: _PreviewBottomBar.height,
+                          ),
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SizedBox(
+                              width: _timeWidth + gridWidth,
+                              child: Column(
+                                children: [
+                                  ScheduleHeader(
+                                    key: const ValueKey(
+                                      'schedule-layout-preview-header',
+                                    ),
+                                    scheduleData: previewWeek,
+                                    todayDate: reference,
+                                    height: _headerHeight,
+                                    timeColumnWidth: _timeWidth,
+                                    showWeekend: showWeekend,
+                                    showGridLines: settings.showGridLines,
+                                    gridLineOpacity: settings.gridLineOpacity,
+                                    transparentBackground:
+                                        backgroundFile != null,
                                   ),
-                                  scheduleData: previewWeek,
-                                  todayDate: reference,
-                                  height: _headerHeight,
-                                  timeColumnWidth: _timeWidth,
-                                  showWeekend: showWeekend,
-                                  showGridLines: settings.showGridLines,
-                                  gridLineOpacity: settings.gridLineOpacity,
-                                  transparentBackground: backgroundFile != null,
-                                ),
-                                Expanded(
-                                  child: SingleChildScrollView(
-                                    child: SizedBox(
-                                      height:
-                                          settings.gridCellHeight *
-                                          _sessionCount,
-                                      child: Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          _PreviewTimeColumn(
-                                            rowHeight: settings.gridCellHeight,
-                                            showTimes: timeInfoEnabled,
-                                            showGridLines:
-                                                settings.showGridLines,
-                                            gridLineOpacity:
-                                                settings.gridLineOpacity,
-                                            transparentBackground:
-                                                backgroundFile != null,
-                                          ),
-                                          SizedBox(
-                                            width: gridWidth,
-                                            child: _PreviewGrid(
-                                              settings: settings,
-                                              dayCount: dayCount,
-                                              gridWidth: gridWidth,
-                                              cardTheme: cardTheme,
+                                  Expanded(
+                                    child: SingleChildScrollView(
+                                      child: SizedBox(
+                                        height:
+                                            settings.gridCellHeight *
+                                            _sessionCount,
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            _PreviewTimeColumn(
+                                              rowHeight:
+                                                  settings.gridCellHeight,
+                                              showTimes: timeInfoEnabled,
+                                              showGridLines:
+                                                  settings.showGridLines,
+                                              gridLineOpacity:
+                                                  settings.gridLineOpacity,
+                                              transparentBackground:
+                                                  backgroundFile != null,
                                             ),
-                                          ),
-                                        ],
+                                            SizedBox(
+                                              width: gridWidth,
+                                              child: _PreviewGrid(
+                                                settings: settings,
+                                                dayCount: dayCount,
+                                                gridWidth: gridWidth,
+                                                cardTheme: cardTheme,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
                         Positioned(
-                          left: 52,
-                          right: 16,
-                          bottom: 10,
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
                           child: _PreviewBottomBar(
                             transparentBackground: backgroundFile != null,
                           ),
@@ -239,6 +233,7 @@ class _PreviewTimeColumn extends StatelessWidget {
 }
 
 class _PreviewBottomBar extends StatelessWidget {
+  static const height = 40.0;
   final bool transparentBackground;
 
   const _PreviewBottomBar({required this.transparentBackground});
@@ -251,11 +246,16 @@ class _PreviewBottomBar extends StatelessWidget {
         : colorScheme.surfaceContainer;
     return Container(
       key: const ValueKey('schedule-layout-preview-bottom-bar'),
-      height: 40,
+      height: height,
       decoration: BoxDecoration(
         color: backgroundColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: colorScheme.outlineVariant.withAlpha(120)),
+        border: transparentBackground
+            ? null
+            : Border(
+                top: BorderSide(
+                  color: colorScheme.outlineVariant.withAlpha(120),
+                ),
+              ),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -265,7 +265,20 @@ class _PreviewBottomBar extends StatelessWidget {
             size: 16,
             color: colorScheme.onSurfaceVariant,
           ),
-          Icon(Icons.calendar_today, size: 17, color: colorScheme.primary),
+          DecoratedBox(
+            decoration: ShapeDecoration(
+              shape: const StadiumBorder(),
+              color: colorScheme.secondaryContainer,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Icon(
+                Icons.calendar_view_week_rounded,
+                size: 16,
+                color: colorScheme.onSecondaryContainer,
+              ),
+            ),
+          ),
           Icon(
             Icons.person_outline,
             size: 16,
