@@ -45,6 +45,7 @@ class UpdateApi {
 
   static const _tag = 'UpdateApi';
   static const cacheKey = 'update_latest_release_cache_v1';
+  static const _changelogCacheKeyPrefix = 'update_changelog_';
   static const cacheTtl = Duration(hours: 6);
   static final _releaseUri = Uri.parse(
     'https://api.github.com/repos/lhgr/CQUT-Helper/releases/latest',
@@ -76,8 +77,12 @@ class UpdateApi {
     });
   }
 
-  Future<String?> fetchChangelog(String tag) async {
+  Future<String?> fetchChangelog(String tag, {bool cacheOnly = false}) async {
     if (_releaseTag.matchAsPrefix(tag)?.end != tag.length) return null;
+    final changelogCacheKey = '$_changelogCacheKeyPrefix$tag';
+    final prefs = await _preferences();
+    if (cacheOnly) return prefs.getString(changelogCacheKey);
+
     final uri = Uri.parse(
       'https://raw.githubusercontent.com/lhgr/CQUT-Helper/$tag/changelogs/$tag.md',
     );
@@ -96,13 +101,14 @@ class UpdateApi {
         if (response.statusCode == 200 &&
             markdown != null &&
             markdown.trim().isNotEmpty) {
+          await _saveChangelog(prefs, changelogCacheKey, markdown);
           return markdown;
         }
       } on DioException {
         continue;
       }
     }
-    return null;
+    return prefs.getString(changelogCacheKey);
   }
 
   Future<UpdateFetchResult> _fetchLatest({required bool forceRefresh}) async {
@@ -189,7 +195,7 @@ class UpdateApi {
     ResponseType? responseType,
   }) async {
     final token = CancelToken();
-    final timer = Timer(budget, () => token.cancel('发行版请求超时'));
+    final timer = Timer(budget, () => token.cancel('更新请求超时'));
     try {
       return await _dio.getUri<T>(
         uri,
@@ -236,13 +242,32 @@ class UpdateApi {
     if (tag is! String ||
         tag.trim().isEmpty ||
         url is! String ||
-        url.trim().isEmpty ||
-        (release['body'] != null && release['body'] is! String)) {
+        url.trim().isEmpty) {
       throw const FormatException('发行版信息不完整');
     }
-    // Parse assets before replacing the persisted snapshot.
-    UpdateModel.fromJson(release);
-    return release;
+    return {
+      'tag_name': tag,
+      'html_url': url,
+      if (release.containsKey('assets')) 'assets': release['assets'],
+    };
+  }
+
+  Future<void> _saveChangelog(
+    SharedPreferences prefs,
+    String key,
+    String markdown,
+  ) async {
+    try {
+      final saved = await prefs.setString(key, markdown);
+      if (!saved) throw StateError('更新日志缓存保存失败');
+    } catch (error, stackTrace) {
+      AppLogger.I.warn(
+        _tag,
+        'Save changelog cache failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 
   Future<void> _saveCache(SharedPreferences prefs, _ReleaseCache entry) async {

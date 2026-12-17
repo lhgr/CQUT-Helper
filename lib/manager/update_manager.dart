@@ -11,8 +11,8 @@ class UpdateManager {
   static final UpdateManager _instance = UpdateManager._internal();
   factory UpdateManager() => _instance;
   UpdateManager._internal()
-    : _fetchChangelog = ((String tag) =>
-          ApiService().update.fetchChangelog(tag));
+    : _fetchChangelog = ((String tag, {required bool cacheOnly}) =>
+          ApiService().update.fetchChangelog(tag, cacheOnly: cacheOnly));
 
   @visibleForTesting
   UpdateManager.forTesting({
@@ -23,7 +23,8 @@ class UpdateManager {
 
   Future<UpdateFetchResult> Function({bool forceRefresh})? _fetchLatest;
   Future<String> Function()? _currentVersion;
-  final Future<String?> Function(String tag)? _fetchChangelog;
+  final Future<String?> Function(String tag, {required bool cacheOnly})?
+  _fetchChangelog;
   final Set<String> _shownVersions = <String>{};
 
   Future<UpdateFetchResult> fetchUpdate({bool forceRefresh = false}) {
@@ -130,9 +131,9 @@ class UpdateManager {
     DateTime? validatedAt,
   }) async {
     var closing = false;
-    final changelog = stale ? null : _fetchChangelog?.call(info.tagName);
+    final changelog = _fetchChangelog?.call(info.tagName, cacheOnly: stale);
     final title = stale
-        ? '上次获取的版本日志 ${info.tagName}'
+        ? '上次获取的版本信息 ${info.tagName}'
         : isNewVersion
         ? '发现新版本 ${info.tagName}'
         : '当前已是最新版本 ${info.tagName}';
@@ -141,6 +142,7 @@ class UpdateManager {
       builder: (dialogContext) => AlertDialog(
         constraints: const BoxConstraints(maxWidth: 560),
         scrollable: true,
+        actionsOverflowButtonSpacing: 8,
         title: Text(title),
         content: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -149,7 +151,7 @@ class UpdateManager {
             Text('当前版本 $currentVersion'),
             if (stale) ...[
               const SizedBox(height: 8),
-              const Text('本次刷新失败，以下为上次成功获取的版本日志。'),
+              const Text('本次刷新失败，以下为上次获取的版本信息。'),
               if (validatedAt != null)
                 Text('上次获取时间 ${_formatTime(validatedAt)}'),
             ],
@@ -164,8 +166,13 @@ class UpdateManager {
             FutureBuilder<String?>(
               future: changelog,
               builder: (_, snapshot) {
-                final markdown = snapshot.data ?? info.body;
-                if (markdown.trim().isEmpty) return const Text('暂无更新说明');
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Text('正在获取更新日志…');
+                }
+                final markdown = snapshot.data;
+                if (markdown == null || markdown.trim().isEmpty) {
+                  return const Text('暂无更新说明');
+                }
                 return ReleaseNotesMarkdown(
                   data: markdown,
                   onTapLink: (href) => _launchExternalUrl(context, href),

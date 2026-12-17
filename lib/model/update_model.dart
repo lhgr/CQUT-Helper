@@ -2,13 +2,11 @@ import 'package:flutter/foundation.dart';
 
 class UpdateModel {
   final String tagName;
-  final String body;
   final String downloadUrl;
   final String htmlUrl;
 
   UpdateModel({
     required this.tagName,
-    required this.body,
     required this.downloadUrl,
     required this.htmlUrl,
   });
@@ -33,7 +31,6 @@ class UpdateModel {
 
     return UpdateModel(
       tagName: json['tag_name'] ?? '',
-      body: json['body'] ?? '',
       downloadUrl: downloadUrl,
       htmlUrl: json['html_url'] ?? '',
     );

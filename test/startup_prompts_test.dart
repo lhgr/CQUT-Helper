@@ -22,7 +22,6 @@ const _announcement = AnnouncementModel(
 UpdateFetchResult _update() => UpdateFetchResult(
   info: UpdateModel(
     tagName: 'v2.0.0',
-    body: '版本日志',
     downloadUrl: 'https://example.com/app.apk',
     htmlUrl: 'https://example.com/release',
   ),

@@ -19,9 +19,13 @@ final _changelogProxyUri = GithubProxy.proxyUriOf(_changelogUri);
 final _time = DateTime(2026, 11, 5, 12);
 
 Map<String, dynamic> _release([String tag = 'v1.2.3']) => {
+  ..._metadata(tag),
+  'body': 'Release notes',
+};
+
+Map<String, dynamic> _metadata([String tag = 'v1.2.3']) => {
   'tag_name': tag,
   'html_url': 'https://github.com/lhgr/CQUT-Helper/releases/tag/$tag',
-  'body': 'Release notes',
   'assets': <dynamic>[],
 };
 
@@ -72,13 +76,32 @@ void main() {
     return UpdateApi(dio: dio, now: now ?? () => _time);
   }
 
-  test('loads Markdown as plain text at the exact release tag', () async {
-    const markdown = '# 更新日志\n\n- 更新内容';
-    final adapter = _Adapter((_, _) => ResponseBody.fromString(markdown, 200));
-    expect(await create(adapter).fetchChangelog('v1.3.0'), markdown);
-    expect(adapter.requests.single.uri, _changelogProxyUri);
-    expect(adapter.requests.single.responseType, ResponseType.plain);
-  });
+  test(
+    'loads plain Markdown for the exact tag and reuses it offline',
+    () async {
+      const markdown = '# 更新日志\n\n- 更新内容';
+      var online = true;
+      final adapter = _Adapter(
+        (_, _) => online
+            ? ResponseBody.fromString(markdown, 200)
+            : ResponseBody.fromString('unavailable', 503),
+      );
+      expect(await create(adapter).fetchChangelog('v1.3.0'), markdown);
+      expect(adapter.requests.single.uri, _changelogProxyUri);
+      expect(adapter.requests.single.responseType, ResponseType.plain);
+
+      final api = create(adapter);
+      expect(await api.fetchChangelog('v1.3.0', cacheOnly: true), markdown);
+      expect(await api.fetchChangelog('v1.3.1', cacheOnly: true), isNull);
+      expect(adapter.requests, hasLength(1));
+      online = false;
+      expect(await api.fetchChangelog('v1.3.0'), markdown);
+      expect(adapter.requests.skip(1).map((request) => request.uri), [
+        _changelogProxyUri,
+        _changelogUri,
+      ]);
+    },
+  );
 
   test(
     'empty proxy content and missing direct file preserve release cache',
@@ -93,12 +116,13 @@ void main() {
       });
       final api = create(adapter);
       expect(await api.fetchChangelog('v1.3.0'), isNull);
+      expect(await api.fetchChangelog('v1.2.3', cacheOnly: true), isNull);
       expect(await api.fetchChangelog('v1.3.0/other'), isNull);
       expect(adapter.requests.map((r) => r.uri), [
         _changelogProxyUri,
         _changelogUri,
       ]);
-      expect((await api.fetchLatest()).info?.body, 'Release notes');
+      expect((await api.fetchLatest()).info?.tagName, 'v1.2.3');
       expect(
         (await SharedPreferences.getInstance()).getString(UpdateApi.cacheKey),
         raw,
@@ -107,19 +131,25 @@ void main() {
   );
 
   test(
-    'persists raw release and serves a six-hour cache across API instances',
+    'persists release metadata without body and serves a six-hour cache',
     () async {
-      final adapter = _Adapter((_, _) => _body(_release(), etag: 'r1'));
+      final adapter = _Adapter(
+        (_, _) => _body({
+          ..._metadata(),
+          'body': 123,
+          'name': 'Release name',
+        }, etag: 'r1'),
+      );
       final first = await create(adapter).fetchLatest();
       final second = await create(adapter).fetchLatest();
       expect(first.networkValidated, isTrue);
       expect(second.fromCache, isTrue);
       expect(second.networkValidated, isFalse);
-      expect(second.info?.body, 'Release notes');
+      expect(second.info?.tagName, 'v1.2.3');
       expect(adapter.requests, hasLength(1));
       final prefs = await SharedPreferences.getInstance();
       final stored = jsonDecode(prefs.getString(UpdateApi.cacheKey)!);
-      expect(stored['release'], _release());
+      expect(stored['release'], _metadata());
       expect(stored['etagUri'], _proxyUri.toString());
       expect(stored['validatedAt'], _time.millisecondsSinceEpoch);
     },
@@ -177,6 +207,7 @@ void main() {
     final stored = jsonDecode(prefs.getString(UpdateApi.cacheKey)!);
     expect(stored['etag'], 'r2');
     expect(stored['validatedAt'], _time.millisecondsSinceEpoch);
+    expect(stored['release'], _metadata());
   });
 
   test('does not send proxy ETag to direct endpoint after fallback', () async {
@@ -224,7 +255,7 @@ void main() {
     expect(result.failure, isNotNull);
     expect(result.fromCache, isTrue);
     expect(result.networkValidated, isFalse);
-    expect(result.info?.body, 'Release notes');
+    expect(result.info?.tagName, 'v1.2.3');
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(UpdateApi.cacheKey), raw);
     expect(adapter.requests, hasLength(2));
