@@ -142,6 +142,8 @@ flutter build apk --release
 
 iOS 构建需要 macOS；当前 CI 使用 `macos-15` 和 Xcode 26.3。项目最低支持 iOS 15。配置 Xcode 签名时，主应用 `Runner` 与 `CQUTWidgetsExtension` 需使用同一团队及同一 App Group。日常检查见 [Quality Gate workflow](.github/workflows/ci.yml)；发行构建见 [Build and Release workflow](.github/workflows/release.yml) 与 [iOS IPA workflow](.github/workflows/ios-sideload.yml)。
 
+打发行标签前，在该标签指向的提交中准备 `changelogs/<标签>.md`，例如 `changelogs/v1.3.0.md`，供应用显示该版本的更新日志。
+
 ## 项目与协议
 
 这是一个个人学习项目。欢迎通过 [GitHub Issues](https://github.com/lhgr/CQUT-Helper/issues) 提交问题或建议，也可以发送邮件至 <dawndrizzle0104@gmail.com>。
