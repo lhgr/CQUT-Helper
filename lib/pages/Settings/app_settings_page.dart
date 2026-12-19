@@ -122,7 +122,7 @@ class _AppSettingsPageState extends State<AppSettingsPage> {
                       AppGroupTile(
                         icon: Icons.school_outlined,
                         iconColor: Colors.cyan,
-                        title: '教务查询服务',
+                        title: '教务查询',
                         onTap: () =>
                             _openSection(AppSettingsSection.queryService),
                       ),

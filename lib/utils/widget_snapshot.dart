@@ -68,8 +68,6 @@ class WidgetSnapshot {
           if (exam.hasValidTime) exam.toJson(),
       ],
       if (examQueryEnabled) ...{
-        'examConsentVersion':
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
         'examRefresh': {
           'state': examSnapshot == null ? 'needs_sync' : 'normal',
           'lastSuccessfulAt': examSnapshot?.fetchedAt.millisecondsSinceEpoch,

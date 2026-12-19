@@ -45,20 +45,16 @@ enum CourseAutoMode { off, dnd, silent }
 
 @immutable
 class QueryServiceSettings {
-  final String baseUrl;
-  final bool consented;
   final bool noticeEnabled;
   final bool examsEnabled;
 
   const QueryServiceSettings({
-    required this.baseUrl,
-    required this.consented,
     required this.noticeEnabled,
     required this.examsEnabled,
   });
 
-  bool get canQueryNotices => consented && noticeEnabled;
-  bool get canQueryExams => consented && examsEnabled;
+  bool get canQueryNotices => noticeEnabled;
+  bool get canQueryExams => examsEnabled;
 }
 
 class ScheduleSettingsManager {
@@ -83,11 +79,6 @@ class ScheduleSettingsManager {
   static const String backgroundPollingEnabledKey =
       'schedule_background_polling_enabled';
   static const String examQueryEnabledKey = 'schedule_exam_query_enabled';
-  static const String noticePrivacyConsentVersionKey =
-      'schedule_notice_privacy_consent_version';
-  static const int currentNoticePrivacyConsentVersion = 3;
-  static const String _prefsKeyNoticeApiBaseUrl =
-      'schedule_notice_api_base_url';
   static Future<void>? _querySettingsWrites;
   static const String remindersEnabledKey = 'schedule_course_reminders_enabled';
   static const String defaultReminderMinutesKey =
@@ -119,8 +110,6 @@ class ScheduleSettingsManager {
   static const String _cardRadiusKey = 'schedule_card_radius';
   static const String _cardTextScaleKey = 'schedule_card_text_scale';
   static const String _cardOpacityKey = 'schedule_card_opacity';
-  static const String officialNoticeApiBaseUrl =
-      'https://notice.dawndrizzle.top';
 
   bool weekendMakeupNoticeDismissed = false;
   bool timeInfoEnabled = true;
@@ -277,33 +266,6 @@ class ScheduleSettingsManager {
     return operation;
   }
 
-  static String normalizeNoticeApiBaseUrl(String raw) {
-    final value = raw.trim();
-    if (!isValidNoticeApiBaseUrl(value)) return officialNoticeApiBaseUrl;
-    return Uri.parse(value).replace(path: '').toString();
-  }
-
-  static bool isValidNoticeApiBaseUrl(String raw) {
-    final value = raw.trim();
-    if (value.isEmpty) return false;
-    final parsed = Uri.tryParse(value);
-    if (parsed == null) return false;
-    if (parsed.scheme != 'https') return false;
-    if (parsed.host.isEmpty || parsed.userInfo.isNotEmpty) return false;
-    if (parsed.path.isNotEmpty && parsed.path != '/') return false;
-    if (parsed.hasQuery || parsed.hasFragment) return false;
-    return true;
-  }
-
-  static Future<String> loadNoticeApiBaseUrl() async {
-    return (await loadQueryServiceSettings()).baseUrl;
-  }
-
-  static String _noticeApiBaseUrlIn(SharedPreferences prefs) =>
-      normalizeNoticeApiBaseUrl(
-        prefs.getString(_prefsKeyNoticeApiBaseUrl) ?? '',
-      );
-
   static Future<QueryServiceSettings> loadQueryServiceSettings() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
@@ -311,36 +273,13 @@ class ScheduleSettingsManager {
   }
 
   static QueryServiceSettings queryServiceSettingsIn(SharedPreferences prefs) {
-    final consented = _hasQueryServiceConsent(prefs);
     return QueryServiceSettings(
-      baseUrl: _noticeApiBaseUrlIn(prefs),
-      consented: consented,
-      noticeEnabled:
-          consented && (prefs.getBool(backgroundPollingEnabledKey) ?? false),
-      examsEnabled: consented && (prefs.getBool(examQueryEnabledKey) ?? false),
+      noticeEnabled: prefs.getBool(backgroundPollingEnabledKey) ?? false,
+      examsEnabled: prefs.getBool(examQueryEnabledKey) ?? false,
     );
   }
 
   static Future<void> saveQueryServiceSettings({
-    required String baseUrl,
-    required bool consented,
-    required bool noticeEnabled,
-    required bool examsEnabled,
-  }) async {
-    if (baseUrl.trim().isNotEmpty && !isValidNoticeApiBaseUrl(baseUrl)) {
-      throw ArgumentError.value(baseUrl, 'baseUrl', '需要 HTTPS 服务根地址');
-    }
-    await _saveQueryServiceSettings(
-      baseUrl: normalizeNoticeApiBaseUrl(baseUrl),
-      consented: consented,
-      noticeEnabled: noticeEnabled,
-      examsEnabled: examsEnabled,
-    );
-  }
-
-  static Future<void> _saveQueryServiceSettings({
-    String? baseUrl,
-    required bool consented,
     required bool noticeEnabled,
     required bool examsEnabled,
   }) async {
@@ -349,36 +288,13 @@ class ScheduleSettingsManager {
       await pending;
       final prefs = await SharedPreferences.getInstance();
       final previous = queryServiceSettingsIn(prefs);
-      final addressChanged = baseUrl != null && baseUrl != previous.baseUrl;
-      if ((!consented || addressChanged) &&
-          !await prefs.remove(noticePrivacyConsentVersionKey)) {
-        throw StateError('教务查询隐私授权更新失败');
-      }
-      if (!await prefs.setBool(
-            backgroundPollingEnabledKey,
-            consented && noticeEnabled,
-          ) ||
-          !await prefs.setBool(
-            examQueryEnabledKey,
-            consented && examsEnabled,
-          ) ||
-          (baseUrl != null &&
-              !await prefs.setString(_prefsKeyNoticeApiBaseUrl, baseUrl))) {
+      if (!await prefs.setBool(backgroundPollingEnabledKey, noticeEnabled) ||
+          !await prefs.setBool(examQueryEnabledKey, examsEnabled)) {
         throw StateError('教务查询设置保存失败');
       }
-      if (consented &&
-          !await prefs.setInt(
-            noticePrivacyConsentVersionKey,
-            currentNoticePrivacyConsentVersion,
-          )) {
-        throw StateError('教务查询隐私授权保存失败');
-      }
       return (
-        noticesChanged:
-            previous.canQueryNotices != (consented && noticeEnabled),
-        examsChanged:
-            previous.canQueryExams != (consented && examsEnabled) ||
-            (previous.canQueryExams && addressChanged),
+        noticesChanged: previous.canQueryNotices != noticeEnabled,
+        examsChanged: previous.canQueryExams != examsEnabled,
       );
     }();
     final barrier = write.then<void>((_) {}, onError: (Object _) {});
@@ -394,34 +310,20 @@ class ScheduleSettingsManager {
     }
   }
 
-  static bool _hasQueryServiceConsent(SharedPreferences prefs) =>
-      prefs.getInt(noticePrivacyConsentVersionKey) ==
-      currentNoticePrivacyConsentVersion;
-
   static bool isNoticeEnhancementEnabledIn(SharedPreferences prefs) =>
-      _hasQueryServiceConsent(prefs) &&
       (prefs.getBool(backgroundPollingEnabledKey) ?? false);
 
   static Future<bool> isNoticeEnhancementEnabled() async =>
       (await loadQueryServiceSettings()).canQueryNotices;
 
   static bool isExamQueryEnabledIn(SharedPreferences prefs) =>
-      _hasQueryServiceConsent(prefs) &&
       (prefs.getBool(examQueryEnabledKey) ?? false);
 
   static Future<bool> isExamQueryEnabled() async =>
       (await loadQueryServiceSettings()).canQueryExams;
 
-  static bool isOfficialNoticeApiBaseUrl(String raw) {
-    return normalizeNoticeApiBaseUrl(raw) == officialNoticeApiBaseUrl;
-  }
-
-  static Future<void> clearQueryServiceAuthorization() =>
-      _saveQueryServiceSettings(
-        consented: false,
-        noticeEnabled: false,
-        examsEnabled: false,
-      );
+  static Future<void> clearQuerySettings() async =>
+      saveQueryServiceSettings(noticeEnabled: false, examsEnabled: false);
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();

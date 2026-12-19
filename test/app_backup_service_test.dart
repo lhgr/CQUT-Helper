@@ -41,13 +41,10 @@ void main() {
     );
   });
 
-  test('教务查询设置与隐私授权不会导入或导出', () async {
+  test('教务查询设置不会导入或导出', () async {
     final queryPrefs = {
       ScheduleSettingsManager.backgroundPollingEnabledKey: true,
       ScheduleSettingsManager.examQueryEnabledKey: true,
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
-      'schedule_notice_api_base_url': 'https://query.example.com',
     };
     SharedPreferences.setMockInitialValues(queryPrefs);
     final source = await SharedPreferences.getInstance();

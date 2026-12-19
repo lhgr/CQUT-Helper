@@ -255,7 +255,7 @@ class _ScheduleCoursesSettingsPageState
                   children: [
                     AppGroupTile(
                       icon: Icons.dns_outlined,
-                      title: '教务查询服务',
+                      title: '教务查询',
                       subtitle: '在课表中显示考试与调课信息',
                       onTap: () => openAppSettings(
                         context,

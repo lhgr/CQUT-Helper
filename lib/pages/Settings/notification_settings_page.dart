@@ -879,7 +879,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
                   children: [
                     AppGroupTile(
                       icon: Icons.dns_outlined,
-                      title: '教务查询服务',
+                      title: '教务查询',
                       subtitle: '管理调课通知增强与考试安排',
                       onTap: () => openAppSettings(
                         context,

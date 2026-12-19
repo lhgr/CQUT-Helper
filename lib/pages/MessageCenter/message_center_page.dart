@@ -232,7 +232,7 @@ class _MessageCenterPageState extends State<MessageCenterPage> {
                               alignment: Alignment.centerRight,
                               child: TextButton(
                                 onPressed: _openQueryServiceSettings,
-                                child: const Text('教务查询服务'),
+                                child: const Text('教务查询'),
                               ),
                             ),
                           ],

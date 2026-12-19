@@ -211,9 +211,6 @@ object TodayWidgetData {
   private const val KEY_BACKGROUND_POLLING_ENABLED =
     "${FLUTTER_PREFIX}schedule_background_polling_enabled"
   private const val KEY_EXAM_QUERY_ENABLED = "${FLUTTER_PREFIX}schedule_exam_query_enabled"
-  private const val KEY_QUERY_CONSENT_VERSION = "${FLUTTER_PREFIX}schedule_notice_privacy_consent_version"
-  // Matches ScheduleSettingsManager.currentNoticePrivacyConsentVersion.
-  private const val QUERY_CONSENT_VERSION = 3L
   private const val KEY_LAST_SUCCESSFUL_REFRESH_AT_PREFIX =
     "${FLUTTER_PREFIX}schedule_last_successful_refresh_at_"
   private const val KEY_WIDGET_REFRESH_STATE_PREFIX =
@@ -325,8 +322,7 @@ object TodayWidgetData {
     )
 
   private fun isQueryEnabled(prefs: SharedPreferences, featureKey: String): Boolean =
-    prefs.getBoolean(featureKey, false) &&
-      prefs.getLong(KEY_QUERY_CONSENT_VERSION, 0) == QUERY_CONSENT_VERSION
+    prefs.getBoolean(featureKey, false)
 
   internal fun applyRefreshPolicy(
     presentation: RefreshPresentation,

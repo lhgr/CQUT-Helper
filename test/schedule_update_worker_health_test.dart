@@ -15,8 +15,6 @@ void main() {
       final now = DateTime.utc(2026, 11, 15, 2);
       SharedPreferences.setMockInitialValues({
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
         'schedule_background_poll_enabled_at': now
             .subtract(const Duration(days: 5))
             .toIso8601String(),
@@ -43,8 +41,6 @@ void main() {
     final now = DateTime.now();
     SharedPreferences.setMockInitialValues({
       ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
       'schedule_background_poll_enabled_at': now
           .subtract(const Duration(days: 5))
           .toIso8601String(),
@@ -72,8 +68,6 @@ void main() {
       final now = DateTime.now();
       SharedPreferences.setMockInitialValues({
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
         'schedule_background_poll_enabled_at': now
             .subtract(const Duration(days: 5))
             .toIso8601String(),
@@ -109,8 +103,6 @@ void main() {
       final now = DateTime.now();
       SharedPreferences.setMockInitialValues({
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
         'schedule_background_poll_enabled_at': now
             .subtract(const Duration(days: 5))
             .toIso8601String(),
@@ -138,8 +130,6 @@ void main() {
     final now = DateTime.now();
     SharedPreferences.setMockInitialValues({
       ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
       'schedule_background_poll_enabled_at': now.toIso8601String(),
       'schedule_background_poll_sync_state': json.encode({
         'status': 'sync_start',
@@ -164,8 +154,6 @@ void main() {
       final now = DateTime.now();
       SharedPreferences.setMockInitialValues({
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
         'schedule_background_poll_enabled_at': now
             .subtract(const Duration(days: 5))
             .toIso8601String(),
@@ -190,8 +178,6 @@ void main() {
   test('immediate API 关闭完成后新任务开始仍保留成功证据', () async {
     SharedPreferences.setMockInitialValues({
       ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
       'schedule_background_poll_enabled_at': DateTime.now()
           .subtract(const Duration(days: 5))
           .toIso8601String(),
@@ -309,8 +295,6 @@ void main() {
             .first;
         SharedPreferences.setMockInitialValues({
           ScheduleSettingsManager.backgroundPollingEnabledKey: testCase.enabled,
-          ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-              ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
           'schedule_background_poll_enabled_at': now
               .subtract(testCase.enabledAge)
               .toIso8601String(),

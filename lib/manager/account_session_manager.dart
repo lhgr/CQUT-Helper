@@ -42,11 +42,11 @@ class AccountSessionManager {
       }
     }
 
-    // Stop future work before removing cached account data. Clearing consent
-    // prevents a different account from inheriting background credential use.
+    // Stop future work before removing cached account data. Query preferences
+    // belong to the signed-in account.
     await runCleanupStep(
-      'clear_query_service_authorization',
-      ScheduleSettingsManager.clearQueryServiceAuthorization,
+      'clear_query_settings',
+      ScheduleSettingsManager.clearQuerySettings,
     );
     await runCleanupStep(
       'cancel_course_reminders',

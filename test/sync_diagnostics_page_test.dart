@@ -162,18 +162,11 @@ class _Service extends SyncDiagnosticsService {
 }
 
 void main() {
-  void preferences({
-    bool reminders = true,
-    bool enhancement = false,
-    bool consent = true,
-  }) {
+  void preferences({bool reminders = true, bool enhancement = false}) {
     SharedPreferences.setMockInitialValues({
       'account': '20260001',
       ScheduleSettingsManager.remindersEnabledKey: reminders,
       ScheduleSettingsManager.backgroundPollingEnabledKey: enhancement,
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey: consent
-          ? ScheduleSettingsManager.currentNoticePrivacyConsentVersion
-          : 0,
     });
   }
 
@@ -447,7 +440,7 @@ void main() {
   });
 
   testWidgets('仅真正启用增强时显示后台组，详情默认折叠', (tester) async {
-    preferences(enhancement: true, consent: false);
+    preferences(enhancement: true);
     await pumpPage(tester, _Service());
     expect(find.text('调课通知增强'), findsNothing);
     expect(find.text('查看详情'), findsOneWidget);

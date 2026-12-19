@@ -68,8 +68,6 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'account': 'student',
       ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
     });
     messenger.setMockMethodCallHandler(secure, (_) async {
       if (credentialsGate != null) {
@@ -144,26 +142,15 @@ void main() {
     },
   );
 
-  test('旧授权取消调课任务，单独开启考试不会重新注册', () async {
+  test('关闭调课查询取消其后台任务，考试开关独立保存', () async {
     await ScheduleUpdateWorker.syncFromPreferences();
     expect(jobs.pending, contains('schedule_notice_poll_task_daily'));
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey,
-      ScheduleSettingsManager.currentNoticePrivacyConsentVersion - 1,
-    );
-    await ScheduleUpdateWorker.syncFromPreferences();
-    expect(jobs.pending.keys, ['academic_calendar_poll_daily']);
-
     await prefs.setBool(
       ScheduleSettingsManager.backgroundPollingEnabledKey,
       false,
     );
     await prefs.setBool(ScheduleSettingsManager.examQueryEnabledKey, true);
-    await prefs.setInt(
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey,
-      ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
-    );
     await ScheduleUpdateWorker.syncFromPreferences();
     expect(jobs.pending.keys, ['academic_calendar_poll_daily']);
   });

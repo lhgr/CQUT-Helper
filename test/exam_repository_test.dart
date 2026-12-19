@@ -26,7 +26,6 @@ class _Api extends ExamApi {
   final users = <String>[];
   @override
   Future<ExamSnapshot> fetch({
-    required String baseUrl,
     required String username,
     required String encryptedPassword,
     CancelToken? cancelToken,
@@ -45,7 +44,6 @@ class _SharedResultApi extends ExamApi {
   final running = Completer<ExamSnapshot>();
   @override
   Future<ExamSnapshot> fetch({
-    required String baseUrl,
     required String username,
     required String encryptedPassword,
     CancelToken? cancelToken,
@@ -83,8 +81,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const enabledPrefs = <String, Object>{
     'account': 'student',
-    ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-        ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
     ScheduleSettingsManager.examQueryEnabledKey: true,
   };
   setUp(() => SharedPreferences.setMockInitialValues(enabledPrefs));
@@ -99,16 +95,13 @@ void main() {
   );
 
   test(
-    'older privacy consent blocks examination network and cached display',
+    'exam query toggle controls examination network and cached display',
     () async {
       final prefs = await SharedPreferences.getInstance();
       final key = ExamRepository.cacheKey('student');
       final cached = jsonEncode(_snapshot('cached').toJson());
       await prefs.setString(key, cached);
-      await prefs.setInt(
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey,
-        ScheduleSettingsManager.currentNoticePrivacyConsentVersion - 1,
-      );
+      await prefs.setBool(ScheduleSettingsManager.examQueryEnabledKey, false);
       final api = _Api();
       final repo = repository(api);
 
@@ -119,7 +112,6 @@ void main() {
       expect(prefs.getString(key), cached);
       final widget = jsonDecode(await WidgetSnapshot.encode()) as Map;
       expect(widget['exams'], isEmpty);
-      expect(widget['examConsentVersion'], isNull);
       expect(widget['examRefresh'], isNull);
     },
   );
@@ -421,10 +413,6 @@ void main() {
     expect(json['calendarProjection'], isNull);
     expect(json['exams'], hasLength(1));
     expect(json['exams'][0]['key'], 'valid');
-    expect(
-      json['examConsentVersion'],
-      ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
-    );
     expect(json['examRefresh']['state'], 'normal');
     await prefs.remove('account');
     final loggedOut = jsonDecode(await WidgetSnapshot.encode()) as Map;

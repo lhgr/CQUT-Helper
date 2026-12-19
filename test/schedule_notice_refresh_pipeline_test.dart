@@ -23,8 +23,6 @@ class _FakeScheduleApi extends ScheduleApi {
     required String userId,
     required String encryptedPassword,
     required String yearTerm,
-    String envName = 'prod',
-    bool headless = true,
   }) async {
     requestedYearTerm = yearTerm;
     requestedEncryptedPassword = encryptedPassword;
@@ -65,8 +63,6 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'account': 'u1',
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
       });
       final api = _FakeScheduleApi(
         response: const ScheduleNoticePollData(
@@ -99,8 +95,6 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'account': 'u1',
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
       });
       final prefs = await SharedPreferences.getInstance();
       final api = _FakeScheduleApi(
@@ -133,8 +127,6 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'account': 'u1',
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
       });
       final fakeApi = _FakeScheduleApi(
         response: const ScheduleNoticePollData(
@@ -171,8 +163,6 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'account': 'u1',
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
       });
       final fakeApi = _FakeScheduleApi(
         response: const ScheduleNoticePollData(
@@ -205,8 +195,6 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'account': 'u1',
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
       });
       final failure = StateError('notice service unavailable');
       var refreshCalls = 0;
@@ -276,8 +264,6 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'account': 'u1',
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
         'schedule_notice_state_u1_2024-2025-2': originalState,
       });
       final failure = StateError('second week failed');
@@ -333,7 +319,7 @@ void main() {
 
     for (final testCase in [
       (name: '未明确开启时不读取凭证且不访问调课服务', enabled: false),
-      (name: '旧版开关没有新版隐私同意时不访问调课服务', enabled: true),
+      (name: '已开启的开关独立生效', enabled: true),
     ]) {
       test(testCase.name, () async {
         SharedPreferences.setMockInitialValues({
@@ -366,12 +352,18 @@ void main() {
           ),
         );
 
-        expect(fakeApi.requestedYearTerm, isNull);
-        expect(fakeApi.requestedEncryptedPassword, isNull);
-        expect(credentialStore.readCalls, 0);
+        expect(
+          fakeApi.requestedYearTerm,
+          testCase.enabled ? '2024-2025-2' : isNull,
+        );
+        expect(
+          fakeApi.requestedEncryptedPassword,
+          testCase.enabled ? 'secure-p1' : isNull,
+        );
+        expect(credentialStore.readCalls, testCase.enabled ? 1 : 0);
         expect(result.changes, isEmpty);
         expect(result.apiClosed, isFalse);
-        expect(result.skipReason, 'disabled');
+        expect(result.skipReason, testCase.enabled ? isNull : 'disabled');
       });
     }
   });

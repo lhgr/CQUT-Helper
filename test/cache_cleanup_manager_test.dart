@@ -24,7 +24,6 @@ void main() {
       'schedule_last_successful_refresh_at_u1': '2026-08-01T00:00:00',
       'schedule_course_color_map_v1_u1|2026-2027-1': '{}',
       'schedule_show_weekend': true,
-      'schedule_notice_api_base_url': 'https://notice.example.com',
     });
 
     final removed = await CacheCleanupManager.clearAccountData('u1');
@@ -37,10 +36,6 @@ void main() {
     expect(prefs.getString('user_info_u2'), 'private-u2');
     expect(prefs.getString('schedule_u2_2026-2027-1_1'), 'schedule-u2');
     expect(prefs.getBool('schedule_show_weekend'), isTrue);
-    expect(
-      prefs.getString('schedule_notice_api_base_url'),
-      'https://notice.example.com',
-    );
   });
 
   test('清除课表缓存保留周末偏好', () async {

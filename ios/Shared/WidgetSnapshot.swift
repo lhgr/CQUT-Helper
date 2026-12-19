@@ -14,11 +14,7 @@ struct WidgetSnapshot: Decodable {
   let refresh: Refresh
   private let exams: [Exam]?
   private let examRefresh: Refresh?
-  private let examConsentVersion: Int?
-
-  // Matches ScheduleSettingsManager.currentNoticePrivacyConsentVersion.
-  private var hasExamConsent: Bool { examConsentVersion == 3 }
-  var enabledExams: [Exam] { hasExamConsent ? exams ?? [] : [] }
+  var enabledExams: [Exam] { exams ?? [] }
 
   struct Exam: Decodable {
     let key: String
@@ -197,7 +193,7 @@ struct WidgetSnapshot: Decodable {
     if let at = refresh.lastSuccessfulAt,
       now.timeIntervalSince1970 * 1000 - at >= Double(WidgetOptions.normalizeDays(suggestionDays)) * 86400000
     { return .init(state: "stale", text: "课表可能已过期") }
-    if hasExamConsent && examRefresh?.state == "needs_sync" {
+    if examRefresh?.state == "needs_sync" {
       return .init(state: "needs_sync", text: "考试尚未同步，请打开应用")
     }
     return .init(state: "normal", text: "")

@@ -12,8 +12,6 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'account': 'u1',
       ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
     });
     ScheduleUpdateIntents.openWeek.value = null;
   });

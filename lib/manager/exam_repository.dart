@@ -145,15 +145,13 @@ class ExamRepository extends ChangeNotifier {
   ) async {
     final previousSnapshot = _snapshot;
     int? requestEpoch;
-    String? requestBaseUrl;
     bool isCurrent(SharedPreferences prefs) {
       final settings = ScheduleSettingsManager.queryServiceSettingsIn(prefs);
       return generation == _generation &&
           (prefs.getString('account') ?? '').trim() == account &&
           (requestEpoch == null ||
               (prefs.getInt(_sessionEpochKey) ?? 0) == requestEpoch) &&
-          settings.canQueryExams &&
-          (requestBaseUrl == null || settings.baseUrl == requestBaseUrl);
+          settings.canQueryExams;
     }
 
     ExamSnapshot? discard(SharedPreferences prefs) {
@@ -165,10 +163,6 @@ class ExamRepository extends ChangeNotifier {
       final initialPrefs = await _prefsProvider();
       await initialPrefs.reload();
       requestEpoch = initialPrefs.getInt(_sessionEpochKey) ?? 0;
-      final baseUrl = ScheduleSettingsManager.queryServiceSettingsIn(
-        initialPrefs,
-      ).baseUrl;
-      requestBaseUrl = baseUrl;
       if (!isCurrent(initialPrefs)) return discard(initialPrefs);
       final password = await _credentials.readEncryptedPassword();
       if (password == null || password.isEmpty) {
@@ -177,7 +171,6 @@ class ExamRepository extends ChangeNotifier {
       await initialPrefs.reload();
       if (!isCurrent(initialPrefs)) return discard(initialPrefs);
       final result = await _api.fetch(
-        baseUrl: baseUrl,
         username: account,
         encryptedPassword: password,
         cancelToken: cancelToken,

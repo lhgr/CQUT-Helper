@@ -1,342 +1,171 @@
 import 'package:cqut_helper/api/notice/notice_api.dart';
-import 'package:cqut_helper/manager/schedule_settings_manager.dart';
+import 'package:cqut_helper/api/jwxt/jwxt_session.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_jwxt_session.dart';
+
 void main() {
-  test('availability check calls notice service and parses notices', () async {
-    final productionDio = NoticeApi.buildDioForTesting(
-      'https://notice.example.com',
-    );
-    expect(productionDio.options.headers.containsKey('X-API-Key'), isFalse);
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-    RequestOptions? capturedRequest;
-    final api = NoticeApi(
-      accessEnabled: () async => true,
-      dioFactory: (baseUrl) {
-        final dio = Dio(BaseOptions(baseUrl: baseUrl));
-        dio.interceptors.add(
-          InterceptorsWrapper(
-            onRequest: (options, handler) {
-              capturedRequest = options;
-              handler.resolve(
-                Response<Map<String, dynamic>>(
-                  requestOptions: options,
-                  statusCode: 200,
-                  data: {
-                    'success': true,
-                    'data': {
-                      'env': 'prod',
-                      'year_term': '2026-2027-1',
-                      'generated_at': '2026-08-14 12:00:00',
-                      'term_schedule_notices_complete': true,
-                      'term_schedule_notices': [
-                        {
-                          'notice_id': 'notice-1',
-                          'status': '待阅',
-                          'published_at': '2026-08-14 10:00:00',
-                          'title': '调课提醒',
-                          'content': '课程时间有调整',
-                        },
-                      ],
-                    },
-                  },
-                ),
-              );
-            },
-          ),
-        );
-        return dio;
-      },
-    );
-
-    final result = await api.testAvailability(
-      baseUrl: 'https://notice.example.com',
-      username: 'student-id',
-      encryptedPassword: 'encrypted-password',
-      yearTerm: '2026-2027-1',
-    );
-
-    expect(result.success, isTrue);
-    expect(result.noticeCount, 1);
-    expect(result.message, contains('已获取当前学期调课信息（1 条）'));
-    expect(capturedRequest?.method, 'POST');
-    expect(capturedRequest?.path, '/api/jwxt/term-schedule-notices');
-    expect(capturedRequest?.data, containsPair('username', 'student-id'));
-    expect(capturedRequest?.data, containsPair('year_term', '2026-2027-1'));
-  });
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test(
-    'availability check fails locally when login credentials are missing',
+    'queries both notice folders, filters by term and parses fields',
     () async {
-      var requestCount = 0;
+      final sessions = <FakeJwxtSession>[];
+      final seen = <RequestOptions>[];
       final api = NoticeApi(
         accessEnabled: () async => true,
-        dioFactory: (baseUrl) {
-          requestCount++;
-          return Dio(BaseOptions(baseUrl: baseUrl));
+        sessionFactory: () {
+          final session = FakeJwxtSession(
+            pageHandler: (options) {
+              seen.add(options);
+              final index = seen.length;
+              if (index == 1) {
+                return {
+                  'totalResult': 2,
+                  'items': [
+                    {
+                      'id': 'notice-1',
+                      'clzt': 1,
+                      'cjsj': '2026-10-09 10:00:00',
+                      'xxbt': '调课提醒',
+                      'xxnr': '调课提醒:张老师于第3周星期一第1节在A101上的高等数学课程调课到由张老师在第3周星期二第2节B202上课',
+                    },
+                    {
+                      'id': 'old',
+                      'clzt': 2,
+                      'cjsj': '2026-08-31 23:59:59',
+                      'xxbt': '调课提醒',
+                      'xxnr': '旧学期通知',
+                    },
+                  ],
+                };
+              }
+              return {'totalResult': 0, 'items': <Object>[]};
+            },
+          );
+          sessions.add(session);
+          return session;
         },
       );
 
-      final result = await api.testAvailability(
-        baseUrl: 'https://notice.example.com',
-        username: '',
-        encryptedPassword: '',
+      final result = await api.fetchTermScheduleNotices(
+        username: 'student-id',
+        encryptedPassword: 'encrypted-password',
         yearTerm: '2026-2027-1',
       );
 
-      expect(result.success, isFalse);
-      expect(result.message, '登录凭据缺失，请重新登录后再检查');
-      expect(requestCount, 0);
+      expect(result.notices, hasLength(1));
+      final notice = result.notices.single;
+      expect(notice.noticeId, 'notice-1');
+      expect(notice.status, '待阅');
+      expect(notice.courseName, '高等数学');
+      expect(notice.teacher, '张');
+      expect(notice.originalTime, '第3周星期一第1节');
+      expect(notice.originalClassroom, 'A101');
+      expect(notice.adjustedTime, '第3周星期二第2节');
+      expect(notice.adjustedClassroom, 'B202');
+      expect(result.yearTerm, '2026-2027-1');
+      expect(sessions.single.username, 'student-id');
+      expect(sessions.single.encryptedPassword, 'encrypted-password');
+      expect(sessions.single.closed, isTrue);
+      expect(seen, hasLength(2));
+      expect(seen.every((request) => request.method == 'POST'), isTrue);
+      expect(
+        seen.every((request) => request.uri.path.endsWith('index_cxDbsy.html')),
+        isTrue,
+      );
+      expect(seen.first.headers['X-Requested-With'], 'XMLHttpRequest');
+      expect(seen.first.headers['Referer'], JwxtSession.dbsyPage);
     },
   );
 
-  test('availability check shows backend error message and status', () async {
+  test('fetches all pages and rejects incomplete pagination', () async {
+    var requestCount = 0;
     final api = NoticeApi(
       accessEnabled: () async => true,
-      dioFactory: (baseUrl) {
-        final dio = Dio(BaseOptions(baseUrl: baseUrl));
-        dio.interceptors.add(
-          InterceptorsWrapper(
-            onRequest: (options, handler) {
-              handler.reject(
-                DioException(
-                  requestOptions: options,
-                  response: Response<Map<String, dynamic>>(
-                    requestOptions: options,
-                    statusCode: 502,
-                    data: {
-                      'success': false,
-                      'error': {
-                        'code': 'upstream_unavailable',
-                        'message': '上游教务服务暂时不可用',
-                      },
-                    },
-                  ),
-                  type: DioExceptionType.badResponse,
-                ),
-              );
-            },
-          ),
-        );
-        return dio;
-      },
-    );
-
-    final result = await api.testAvailability(
-      baseUrl: 'https://notice.example.com',
-      username: 'student-id',
-      encryptedPassword: 'encrypted-password',
-      yearTerm: '2026-2027-1',
-    );
-
-    expect(result.success, isFalse);
-    expect(result.message, '上游教务服务暂时不可用（HTTP 502）');
-  });
-
-  test('explicit complete empty notice list is a successful check', () async {
-    final api = NoticeApi(
-      accessEnabled: () async => true,
-      dioFactory: (baseUrl) {
-        final dio = Dio(BaseOptions(baseUrl: baseUrl));
-        dio.interceptors.add(
-          InterceptorsWrapper(
-            onRequest: (options, handler) {
-              handler.resolve(
-                Response<Map<String, dynamic>>(
-                  requestOptions: options,
-                  statusCode: 200,
-                  data: {
-                    'success': true,
-                    'data': {
-                      'env': 'prod',
-                      'year_term': '2026-2027-1',
-                      'generated_at': '2026-08-14 12:00:00',
-                      'term_schedule_notices_complete': true,
-                      'term_schedule_notices': <Object>[],
-                    },
-                  },
-                ),
-              );
-            },
-          ),
-        );
-        return dio;
-      },
-    );
-
-    final result = await api.testAvailability(
-      baseUrl: 'https://notice.example.com',
-      username: 'student-id',
-      encryptedPassword: 'encrypted-password',
-      yearTerm: '2026-2027-1',
-    );
-
-    expect(result.success, isTrue);
-    expect(result.noticeCount, 0);
-    expect(result.message, contains('调课信息（0 条）'));
-  });
-
-  test('incomplete empty notice response is rejected', () async {
-    final api = NoticeApi(
-      accessEnabled: () async => true,
-      dioFactory: (baseUrl) {
-        final dio = Dio(BaseOptions(baseUrl: baseUrl));
-        dio.interceptors.add(
-          InterceptorsWrapper(
-            onRequest: (options, handler) {
-              handler.resolve(
-                Response<Map<String, dynamic>>(
-                  requestOptions: options,
-                  statusCode: 200,
-                  data: {
-                    'success': true,
-                    'data': {
-                      'env': 'prod',
-                      'year_term': '2026-2027-1',
-                      'generated_at': '2026-08-14 12:00:00',
-                      'term_schedule_notices': <Object>[],
-                    },
-                  },
-                ),
-              );
-            },
-          ),
-        );
-        return dio;
-      },
-    );
-
-    final result = await api.testAvailability(
-      baseUrl: 'https://notice.example.com',
-      username: 'student-id',
-      encryptedPassword: 'encrypted-password',
-      yearTerm: '2026-2027-1',
-    );
-
-    expect(result.success, isFalse);
-    expect(result.message, '调课通知数据完整性未确认');
-  });
-
-  test('调课通知增强未开启时可用性检查不会创建网络客户端', () async {
-    var requestClientCreated = false;
-    final api = NoticeApi(
-      accessEnabled: () async => false,
-      dioFactory: (baseUrl) {
-        requestClientCreated = true;
-        throw StateError('不应创建网络客户端');
-      },
-    );
-
-    final result = await api.testAvailability(
-      baseUrl: ScheduleSettingsManager.officialNoticeApiBaseUrl,
-      username: '20260001',
-      encryptedPassword: 'encrypted-password',
-      yearTerm: '2026-2027-1',
-    );
-
-    expect(result.success, isFalse);
-    expect(result.message, '请先开启调课通知增强并保存服务地址');
-    expect(requestClientCreated, isFalse);
-  });
-
-  test('调课通知增强未开启时正式查询也不会创建网络客户端', () async {
-    var requestClientCreated = false;
-    final api = NoticeApi(
-      accessEnabled: () async => false,
-      dioFactory: (baseUrl) {
-        requestClientCreated = true;
-        throw StateError('不应创建网络客户端');
-      },
+      sessionFactory: () => FakeJwxtSession(
+        pageHandler: (_) {
+          requestCount++;
+          if (requestCount == 1) {
+            return {
+              'totalResult': 16,
+              'items': List.generate(
+                15,
+                (index) => {
+                  'id': '$index',
+                  'clzt': 1,
+                  'cjsj': '2026-10-09 10:00:00',
+                  'xxbt': '普通通知',
+                  'xxnr': '',
+                },
+              ),
+            };
+          }
+          return {'totalResult': 16, 'items': <Object>[]};
+        },
+      ),
     );
 
     await expectLater(
       api.fetchTermScheduleNotices(
-        username: '20260001',
-        encryptedPassword: 'encrypted-password',
+        username: 'student',
+        encryptedPassword: 'encrypted',
+        yearTerm: '2026-2027-1',
+      ),
+      throwsA(isA<NoticeApiResponseException>()),
+    );
+    expect(requestCount, 2);
+  });
+
+  test('availability check reports count and validates missing credentials locally', () async {
+    var sessionCreated = false;
+    final api = NoticeApi(
+      accessEnabled: () async => true,
+      sessionFactory: () {
+        sessionCreated = true;
+        return FakeJwxtSession(
+          pageHandler: (_) => {'totalResult': 0, 'items': <Object>[]},
+        );
+      },
+    );
+    final missing = await api.testAvailability(
+      username: '',
+      encryptedPassword: '',
+      yearTerm: '2026-2027-1',
+    );
+    expect(missing.success, isFalse);
+    expect(sessionCreated, isFalse);
+
+    final result = await api.testAvailability(
+      username: 'student',
+      encryptedPassword: 'encrypted',
+      yearTerm: '2026-2027-1',
+    );
+    expect(result.success, isTrue);
+    expect(result.noticeCount, 0);
+  });
+
+  test('disabled enhancement prevents session creation', () async {
+    var sessionCreated = false;
+    final api = NoticeApi(
+      accessEnabled: () async => false,
+      sessionFactory: () {
+        sessionCreated = true;
+        throw StateError('unexpected session construction');
+      },
+    );
+    await expectLater(
+      api.fetchTermScheduleNotices(
+        username: 'student',
+        encryptedPassword: 'encrypted',
         yearTerm: '2026-2027-1',
       ),
       throwsA(isA<NoticeApiForbiddenException>()),
     );
-    expect(requestClientCreated, isFalse);
-  });
-
-  test('可用性检查只将凭据提交到当前获准的调课服务', () async {
-    const baseUrl = 'https://query.example.com';
-    SharedPreferences.setMockInitialValues({
-      'schedule_notice_api_base_url': baseUrl,
-      ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-          ScheduleSettingsManager.currentNoticePrivacyConsentVersion - 1,
-    });
-    final deliveredTo = <String>[];
-    final api = NoticeApi(
-      dioFactory: (baseUrl) {
-        final dio = Dio(BaseOptions(baseUrl: baseUrl));
-        dio.interceptors.add(
-          InterceptorsWrapper(
-            onRequest: (options, handler) {
-              expect(
-                options.data,
-                containsPair('encrypted_password', 'secret'),
-              );
-              deliveredTo.add(options.uri.host);
-              handler.resolve(
-                Response<Map<String, dynamic>>(
-                  requestOptions: options,
-                  data: {
-                    'success': true,
-                    'data': {
-                      'term_schedule_notices_complete': true,
-                      'term_schedule_notices': [],
-                    },
-                  },
-                ),
-              );
-            },
-          ),
-        );
-        return dio;
-      },
-    );
-    Future<NoticeApiAvailabilityResult> check(String address) =>
-        api.testAvailability(
-          baseUrl: address,
-          username: 'student',
-          encryptedPassword: 'secret',
-          yearTerm: '2026-2027-1',
-        );
-
-    expect((await check(baseUrl)).success, isFalse);
-    await ScheduleSettingsManager.saveQueryServiceSettings(
-      baseUrl: baseUrl,
-      consented: true,
-      noticeEnabled: true,
-      examsEnabled: false,
-    );
-    expect((await check('https://another.example.com')).success, isFalse);
-    expect((await check('$baseUrl/')).success, isTrue);
-    await ScheduleSettingsManager.clearQueryServiceAuthorization();
-    expect((await check(baseUrl)).success, isFalse);
-    expect(deliveredTo, ['query.example.com']);
-  });
-
-  test('custom notice service never falls back to the official service', () {
-    final candidates = NoticeApi.serviceCandidates(
-      'https://self-hosted.example.com/',
-    );
-
-    expect(candidates, <String>['https://self-hosted.example.com']);
-    expect(
-      candidates,
-      isNot(contains(ScheduleSettingsManager.officialNoticeApiBaseUrl)),
-    );
-  });
-
-  test('empty selection resolves only to the official service', () {
-    expect(NoticeApi.serviceCandidates(''), <String>[
-      ScheduleSettingsManager.officialNoticeApiBaseUrl,
-    ]);
+    expect(sessionCreated, isFalse);
   });
 }

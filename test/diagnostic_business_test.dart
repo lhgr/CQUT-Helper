@@ -15,6 +15,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_jwxt_session.dart';
+
 class _ResponseAdapter implements HttpClientAdapter {
   _ResponseAdapter(this.respond);
   final Object Function(RequestOptions) respond;
@@ -88,79 +90,37 @@ void main() {
     return storage.snapshot();
   }
 
-  for (final recovers in [false, true]) {
-    test(
-      recovers
-          ? 'notice connection timeout recovers only after validated response'
-          : 'notice invalid payload stops without retry or success evidence',
-      () async {
-        var calls = 0;
-        final api = NoticeApi(
-          accessEnabled: () async => true,
-          dioFactory: (baseUrl) =>
-              Dio(BaseOptions(baseUrl: baseUrl))
-                ..httpClientAdapter = _ResponseAdapter((options) {
-                  calls++;
-                  if (recovers && calls == 1) {
-                    return DioException(
-                      requestOptions: options,
-                      type: DioExceptionType.connectionTimeout,
-                    );
-                  }
-                  return {
-                    'success': true,
-                    'data': {
-                      'year_term': '2026-2027-1',
-                      'term_schedule_notices_complete': recovers && calls == 2,
-                      'term_schedule_notices': <Object?>[],
-                    },
-                  };
-                }),
-        );
-        final future = api.fetchTermScheduleNotices(
+  test(
+    'direct notice queries are logged without exposing account credentials',
+    () async {
+      var calls = 0;
+      final api = NoticeApi(
+        accessEnabled: () async => true,
+        sessionFactory: () => FakeJwxtSession(
+          pageHandler: (_) {
+            calls++;
+            return {'totalResult': 0, 'items': <Object>[]};
+          },
+        ),
+      );
+      expect(
+        (await api.fetchTermScheduleNotices(
           username: 'private-account',
           encryptedPassword: 'private-password',
           yearTerm: '2026-2027-1',
-        );
-        if (recovers) {
-          expect((await future).notices, isEmpty);
-        } else {
-          await expectLater(future, throwsA(isA<NoticeApiResponseException>()));
-        }
-        final rows = await records();
-        expect(calls, recovers ? 2 : 1);
-        final incidents = rows.where((row) => row['kind'] == 'incident');
-        if (recovers) {
-          expect(incidents, isEmpty);
-        } else {
-          final root = incidents.single;
-          expect(root['attempts'], 1);
-          expect(root['errorCategory'], 'DATA_PARSE_FAILED');
-          expect((root['fields'] as Map)['validation_failed'], isTrue);
-        }
-        expect(rows.where((row) => row['kind'] == 'recovery'), isEmpty);
-        final successes = rows
-            .where(
-              (row) => (row['fields'] as Map?)?['network_validated'] == true,
-            )
-            .toList();
-        expect(successes, hasLength(recovers ? 1 : 0));
-        if (recovers) {
-          expect(successes.single['kind'], 'operation_outcome');
-          expect(successes.single['outcome'], 'succeeded');
-          final starts = logger.recent.where(
-            (event) => event.message == '请求开始',
-          );
-          expect(starts.map((event) => event.fields?['attempt']).toList(), [
-            1,
-            2,
-          ]);
-          expect(successes.single['stage'], 'service_response');
-          expect((successes.single['fields'] as Map)['service'], 'NoticeApi');
-        }
-      },
-    );
-  }
+        )).notices,
+        isEmpty,
+      );
+      final rows = await records();
+      expect(calls, 2);
+      expect(jsonEncode(rows), isNot(contains('private-password')));
+      expect(jsonEncode(rows), isNot(contains('private-account')));
+      expect(
+        logger.recent.where((event) => event.message == '请求开始'),
+        isNotEmpty,
+      );
+    },
+  );
 
   test(
     'calendar 304 requires explicit cache validation for success evidence',
@@ -317,21 +277,12 @@ void main() {
     expect(jsonEncode(rows), isNot(contains('private-credential')));
   });
 
-  NoticeApi closedNoticeApi() => NoticeApi(
-    accessEnabled: () async => true,
-    dioFactory: (baseUrl) =>
-        NoticeApi.buildDioForTesting(baseUrl)
-          ..httpClientAdapter = _ResponseAdapter((options) {
-            expect(options.extra['diagnostic_expected_statuses'], [403]);
-            return ResponseBody.fromString('closed for the night', 403);
-          }),
-  );
-
   test(
-    'known notice service closure does not create an error record',
+    'disabled notice queries do not create a session or diagnostics',
     () async {
+      final api = NoticeApi(accessEnabled: () async => false);
       await expectLater(
-        closedNoticeApi().fetchTermScheduleNotices(
+        api.fetchTermScheduleNotices(
           username: 'private-account',
           encryptedPassword: 'private-credential',
           yearTerm: '2026-2027-1',
@@ -341,17 +292,6 @@ void main() {
       expect(await records(), isEmpty);
     },
   );
-
-  test('availability check keeps a known closure out of diagnostics', () async {
-    final result = await closedNoticeApi().testAvailability(
-      baseUrl: 'https://notice.example.test',
-      username: 'private-account',
-      encryptedPassword: 'private-credential',
-      yearTerm: '2026-2027-1',
-    );
-    expect(result.success, isFalse);
-    expect(await records(), isEmpty);
-  });
 
   test('unmarked HTTP 403 still records the network failure', () async {
     ApiClient().dio.httpClientAdapter = _ResponseAdapter(

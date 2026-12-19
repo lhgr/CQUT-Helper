@@ -42,20 +42,17 @@ void main() {
   testWidgets('exams settings open at exams and refresh on return', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({
-      ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-          ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
-    });
+    SharedPreferences.setMockInitialValues({});
     final repo = _Repository()..readQuerySettings = true;
     await tester.pumpWidget(MaterialApp(home: ExamsPage(repository: repo)));
     await tester.pumpAndSettle();
 
     expect(repo.refreshCalls, 0);
     expect(find.text('暂无考试安排'), findsNothing);
-    await tester.tap(find.text('前往教务查询服务'));
+    await tester.tap(find.text('前往教务查询'));
     await tester.pumpAndSettle();
     expect(find.byType(QueryServiceSettingsPage), findsOneWidget);
-    final exams = find.widgetWithText(SwitchListTile, '考试安排');
+    final exams = find.widgetWithText(SwitchListTile, '考试查询');
     final notices = find.widgetWithText(SwitchListTile, '调课通知增强');
     expect(
       tester.getTopLeft(exams).dy,
@@ -176,8 +173,6 @@ void main() {
       );
       SharedPreferences.setMockInitialValues({
         'account': 'student',
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
         ScheduleSettingsManager.examQueryEnabledKey: true,
         ExamRepository.cacheKey('student'): jsonEncode(snapshot.toJson()),
       });

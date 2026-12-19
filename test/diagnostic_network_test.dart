@@ -12,6 +12,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_jwxt_session.dart';
+
 class _RetryOnceAdapter implements HttpClientAdapter {
   _RetryOnceAdapter({this.failuresBeforeSuccess = 1});
 
@@ -585,14 +587,14 @@ void main() {
       exportDirectory: Directory('${temporary.path}/exports'),
     );
     final adapter = _ServerFailureAdapter();
+    final dio = Dio()..httpClientAdapter = adapter;
     final api = NoticeApi(
       accessEnabled: () async => true,
-      dioFactory: (baseUrl) {
-        final dio = Dio(BaseOptions(baseUrl: baseUrl))
-          ..httpClientAdapter = adapter;
-        logger.attachToDio(dio, tag: 'NoticeApi');
-        return dio;
-      },
+      sessionFactory: () => FakeJwxtSession(
+        dio: dio,
+        interceptRequests: false,
+        pageHandler: (_) => const {},
+      ),
     );
     try {
       await expectLater(
@@ -607,21 +609,15 @@ void main() {
       final rows = await storage.snapshot();
       final incidents = rows.where((row) => row['kind'] == 'incident').toList();
       final attempts = rows.where((row) => row['kind'] == 'attempt').toList();
-      final decisions = rows
-          .where((row) => row['kind'] == 'retry_decision')
-          .toList();
       expect(adapter.attempts, 1);
       expect(incidents, hasLength(1));
       expect(incidents.single['attempts'], 1);
       expect(incidents.single['errorCategory'], 'HTTP_SERVER_ERROR');
       final fields = incidents.single['fields'] as Map;
       expect(fields['status_code'], 502);
-      final requestId = adapter.requestUri!.queryParameters['request_id'];
-      expect(requestId, matches(RegExp(r'^[0-9a-f]{32}$')));
-      expect(fields['request_id'], requestId);
+      expect(fields['request_id'], isA<String>());
       expect(Uri.parse(fields['uri'] as String).hasQuery, isFalse);
       expect(attempts, isEmpty);
-      expect(decisions, isEmpty);
       expect(incidents.single['stackTrace'], isEmpty);
       expect((incidents.single['fields'] as Map)['retry_count'], 0);
       expect(rows.where((row) => row['kind'] == 'recovery'), isEmpty);

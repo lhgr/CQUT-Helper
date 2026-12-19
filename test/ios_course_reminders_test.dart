@@ -426,7 +426,7 @@ void main() {
     },
   );
 
-  test('iOS foreground calls coalesce, skip unconsented notices and avoid Workmanager', () async {
+  test('iOS foreground calls coalesce and avoid Workmanager', () async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(ScheduleSettingsManager.remindersEnabledKey, false);
     await ScheduleUpdateWorker.initialize();

@@ -173,8 +173,8 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
                   AppGroupTile(
                     icon: Icons.school_outlined,
                     iconColor: Colors.cyan,
-                    title: '前往教务查询服务',
-                    subtitle: '请在教务查询服务中开启考试安排。',
+                    title: '前往教务查询',
+                    subtitle: '请在教务查询中开启考试安排。',
                     onTap: _openQueryServiceSettings,
                   ),
                 ],

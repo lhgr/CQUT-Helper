@@ -107,8 +107,6 @@ class ScheduleNoticeRefreshPipeline {
 
   Future<ScheduleNoticeRefreshResult> run({
     required ScheduleData currentData,
-    String envName = 'prod',
-    bool headless = true,
     bool respectQuietHours = true,
   }) async {
     _stageDurations.clear();
@@ -149,8 +147,7 @@ class ScheduleNoticeRefreshPipeline {
         prefs,
       );
       return (prefs.getString('account') ?? '').trim() == userId &&
-          currentSettings.canQueryNotices &&
-          currentSettings.baseUrl == settings.baseUrl;
+          currentSettings.canQueryNotices;
     }
 
     await prefs.reload();
@@ -165,8 +162,6 @@ class ScheduleNoticeRefreshPipeline {
         userId: userId,
         encryptedPassword: encryptedPassword,
         yearTerm: yearTerm,
-        envName: envName,
-        headless: headless,
       );
       _networkOutcome = 'succeeded';
     } on NoticeApiForbiddenException {

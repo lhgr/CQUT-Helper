@@ -621,7 +621,7 @@ class _SyncDiagnosticsPageState extends State<SyncDiagnosticsPage>
                         title: '打开应用时检查',
                         detail: '启动、返回前台和手动同步时查询调课通知，并更新受影响周。',
                         condition: DiagnosticCondition.normal,
-                        action: '教务查询服务',
+                        action: '教务查询',
                         onAction: () =>
                             _openSettings(AppSettingsSection.queryService),
                       ),

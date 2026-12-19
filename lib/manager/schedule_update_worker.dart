@@ -33,7 +33,11 @@ void scheduleUpdateCallbackDispatcher() {
   ScheduleUpdateWorker.callbackDispatcher();
 }
 
-typedef _ForegroundConfig = ({String userId, String? noticeBaseUrl});
+typedef _ForegroundConfig = ({
+  String userId,
+  bool noticesEnabled,
+  bool examsEnabled,
+});
 
 class ScheduleUpdateWorker {
   static const String _taskName = 'schedule_notice_poll_task';
@@ -282,7 +286,7 @@ class ScheduleUpdateWorker {
       );
       return;
     }
-    final configuration = jsonEncode([userId, enabled, settings.baseUrl]);
+    final configuration = jsonEncode([userId, enabled]);
     if (prefs.getString('schedule_worker_registration_config_v1') !=
         configuration) {
       await _cancelAllScheduledTasks();
@@ -320,7 +324,8 @@ class ScheduleUpdateWorker {
     final settings = ScheduleSettingsManager.queryServiceSettingsIn(prefs);
     final config = (
       userId: userId,
-      noticeBaseUrl: settings.canQueryNotices ? settings.baseUrl : null,
+      noticesEnabled: settings.canQueryNotices,
+      examsEnabled: settings.canQueryExams,
     );
     final pending = _foregroundSync;
     if (pending != null) {
@@ -1078,7 +1083,6 @@ class ScheduleUpdateWorker {
     try {
       result = await pipeline.run(
         currentData: currentData,
-        headless: true,
         respectQuietHours: trigger != 'foreground',
       );
     } catch (e, st) {

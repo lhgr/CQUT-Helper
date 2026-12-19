@@ -106,7 +106,7 @@ class _LoginPageState extends State<LoginPage> {
         final prefs = await SharedPreferences.getInstance();
         final previousAccount = (prefs.getString('account') ?? '').trim();
         if (previousAccount.isNotEmpty && previousAccount != account) {
-          await ScheduleSettingsManager.clearQueryServiceAuthorization();
+          await ScheduleSettingsManager.clearQuerySettings();
         }
         await prefs.setString('account', account);
         await WidgetUpdater.updateTodayWidget(trigger: 'login');

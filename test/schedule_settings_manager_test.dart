@@ -20,8 +20,6 @@ void main() {
     };
     for (final enabled in [true, true, false]) {
       await ScheduleSettingsManager.saveQueryServiceSettings(
-        baseUrl: ScheduleSettingsManager.officialNoticeApiBaseUrl,
-        consented: true,
         noticeEnabled: enabled,
         examsEnabled: false,
       );
@@ -136,100 +134,44 @@ void main() {
     expect(prefs.getString(ScheduleSettingsManager.courseAutoModeKey), 'off');
   });
 
-  group('ScheduleSettingsManager 教务查询服务授权', () {
-    test('旧同意失效，接受新版说明不会恢复旧开关', () async {
+  group('ScheduleSettingsManager 教务直连设置', () {
+    test('升级后保留已启用的查询选项', () async {
       SharedPreferences.setMockInitialValues({
         ScheduleSettingsManager.backgroundPollingEnabledKey: true,
         ScheduleSettingsManager.examQueryEnabledKey: true,
-        ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-            ScheduleSettingsManager.currentNoticePrivacyConsentVersion - 1,
       });
 
-      final old = await ScheduleSettingsManager.loadQueryServiceSettings();
-      expect(old.consented, isFalse);
-      expect(old.noticeEnabled, isFalse);
-      expect(old.examsEnabled, isFalse);
-
-      await ScheduleSettingsManager.saveQueryServiceSettings(
-        baseUrl: old.baseUrl,
-        consented: true,
-        noticeEnabled: old.noticeEnabled,
-        examsEnabled: old.examsEnabled,
-      );
       final current = await ScheduleSettingsManager.loadQueryServiceSettings();
-      expect(current.consented, isTrue);
-      expect(current.canQueryNotices, isFalse);
-      expect(current.canQueryExams, isFalse);
+      expect(current.canQueryNotices, isTrue);
+      expect(current.canQueryExams, isTrue);
     });
 
-    test('没有隐私同意时无法保存已开启状态', () async {
+    test('两个功能开关可独立保存', () async {
       SharedPreferences.setMockInitialValues({});
       await ScheduleSettingsManager.saveQueryServiceSettings(
-        baseUrl: '',
-        consented: false,
-        noticeEnabled: true,
+        noticeEnabled: false,
         examsEnabled: true,
       );
       final settings = await ScheduleSettingsManager.loadQueryServiceSettings();
-      expect(settings.consented, isFalse);
       expect(settings.noticeEnabled, isFalse);
-      expect(settings.examsEnabled, isFalse);
+      expect(settings.examsEnabled, isTrue);
     });
 
-    test('考试可独立开启且课表保存不回写查询设置，退出撤销授权', () async {
+    test('考试可独立开启且课表保存不回写查询设置', () async {
       SharedPreferences.setMockInitialValues({});
       final manager = ScheduleSettingsManager();
       await manager.load();
-      const baseUrl = 'https://query.example.com';
       final before = ScheduleSettingsManager.settingsEpoch.value;
 
       await ScheduleSettingsManager.saveQueryServiceSettings(
-        baseUrl: '$baseUrl/',
-        consented: true,
         noticeEnabled: false,
         examsEnabled: true,
       );
       expect(ScheduleSettingsManager.settingsEpoch.value, before + 1);
       await manager.setDisplayOption(ScheduleDisplayOption.periodTime, false);
       final settings = await ScheduleSettingsManager.loadQueryServiceSettings();
-      expect(settings.baseUrl, baseUrl);
       expect(settings.canQueryNotices, isFalse);
       expect(settings.canQueryExams, isTrue);
-
-      await ScheduleSettingsManager.clearQueryServiceAuthorization();
-      final cleared = await ScheduleSettingsManager.loadQueryServiceSettings();
-      expect(cleared.baseUrl, baseUrl);
-      expect(cleared.consented, isFalse);
-      expect(cleared.canQueryNotices, isFalse);
-      expect(cleared.canQueryExams, isFalse);
-    });
-
-    test('远程调课服务只接受 HTTPS 地址', () {
-      expect(
-        ScheduleSettingsManager.isValidNoticeApiBaseUrl(
-          'https://notice.example.com',
-        ),
-        isTrue,
-      );
-      expect(
-        ScheduleSettingsManager.isValidNoticeApiBaseUrl(
-          'http://notice.example.com',
-        ),
-        isFalse,
-      );
-      expect(
-        ScheduleSettingsManager.normalizeNoticeApiBaseUrl(
-          'http://notice.example.com',
-        ),
-        ScheduleSettingsManager.officialNoticeApiBaseUrl,
-      );
-      expect(ScheduleSettingsManager.isOfficialNoticeApiBaseUrl(''), isTrue);
-      expect(
-        ScheduleSettingsManager.isOfficialNoticeApiBaseUrl(
-          'https://notice.example.com',
-        ),
-        isFalse,
-      );
     });
   });
 

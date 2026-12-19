@@ -66,7 +66,7 @@ void main() {
     const destinations = [
       ('课表与课程', ScheduleCoursesSettingsPage),
       ('通知与提醒', NotificationSettingsPage),
-      ('教务查询服务', QueryServiceSettingsPage),
+      ('教务查询', QueryServiceSettingsPage),
       ('外观与启动', AppearanceStartupSettingsPage),
       ('备份与恢复', BackupRestorePage),
       ('同步与修复', SyncDiagnosticsPage),
@@ -268,7 +268,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final queryEntry = find.text('教务查询服务');
+    final queryEntry = find.text('教务查询');
     expect(queryEntry, findsOneWidget);
     await tester.tap(queryEntry);
     await tester.pumpAndSettle();

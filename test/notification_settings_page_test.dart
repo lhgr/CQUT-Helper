@@ -322,7 +322,7 @@ void main() {
     expect(find.text('勿扰权限'), findsNothing);
   });
 
-  testWidgets('权限刷新失败不能沿用旧授权宣称正常，重试保留共享服务地址', (tester) async {
+  testWidgets('权限刷新失败不能沿用旧授权宣称正常，重试保留设置', (tester) async {
     SharedPreferences.setMockInitialValues({
       ScheduleSettingsManager.remindersEnabledKey: true,
       'schedule_course_reminder_status_v1': jsonEncode(
@@ -369,11 +369,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('提醒计划正常'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('教务查询服务'),
+      find.text('教务查询'),
       250,
       scrollable: pageScroll,
     );
-    expect(find.text('教务查询服务'), findsOneWidget);
+    expect(find.text('教务查询'), findsOneWidget);
   });
 
   testWidgets('iOS 仅显示通知授权与前台同步能力', (tester) async {
@@ -389,10 +389,10 @@ void main() {
     expect(find.text('精确闹钟'), findsNothing);
     expect(find.text('电池优化'), findsNothing);
     expect(find.text('自启动设置'), findsNothing);
-    await tester.scrollUntilVisible(find.text('教务查询服务').hitTestable(), 300);
+    await tester.scrollUntilVisible(find.text('教务查询').hitTestable(), 300);
     expect(find.text('调课通知增强'), findsNothing);
-    expect(find.text('教务查询服务'), findsOneWidget);
-    await tester.tap(find.text('教务查询服务'));
+    expect(find.text('教务查询'), findsOneWidget);
+    await tester.tap(find.text('教务查询'));
     await tester.pumpAndSettle();
     expect(find.text('调课通知增强'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));

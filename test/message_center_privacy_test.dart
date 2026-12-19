@@ -14,8 +14,6 @@ void main() {
         'account': '20260001',
         if (scenario.enabled) ...{
           ScheduleSettingsManager.backgroundPollingEnabledKey: true,
-          ScheduleSettingsManager.noticePrivacyConsentVersionKey:
-              ScheduleSettingsManager.currentNoticePrivacyConsentVersion,
         },
       });
 
@@ -28,30 +26,15 @@ void main() {
       if (!scenario.enabled) {
         expect(find.textContaining('未查询调课通知'), findsOneWidget);
         expect(find.textContaining('本机记录与同步变更'), findsOneWidget);
-        await tester.tap(find.text('教务查询服务'));
+        await tester.tap(find.text('教务查询'));
         await tester.pumpAndSettle();
         final notices = find.widgetWithText(SwitchListTile, '调课通知增强');
-        final exams = find.widgetWithText(SwitchListTile, '考试安排');
+        final exams = find.widgetWithText(SwitchListTile, '考试查询');
         expect(
           tester.getTopLeft(notices).dy,
           lessThan(tester.getTopLeft(exams).dy),
         );
         await tester.tap(notices);
-        await tester.pumpAndSettle();
-        expect(find.text('教务查询服务隐私说明'), findsOneWidget);
-        final scroll = find.byType(Scrollable).first;
-        await tester.scrollUntilVisible(
-          find.text('确认同意'),
-          180,
-          scrollable: scroll,
-        );
-        await tester.drag(scroll, const Offset(0, -140));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byType(CheckboxListTile));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('确认同意'));
-        await tester.pumpAndSettle();
-        await tester.pageBack();
         await tester.pumpAndSettle();
         expect(find.text('调课通知增强未开启'), findsNothing);
       }

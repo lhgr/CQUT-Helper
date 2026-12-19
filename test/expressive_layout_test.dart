@@ -821,9 +821,9 @@ void main() {
         await tester.tap(find.byType(BackButton));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('教务查询服务'));
+        await tester.tap(find.text('教务查询'));
         await tester.pumpAndSettle();
-        expect(find.text('教务查询服务').hitTestable(), findsOneWidget);
+        expect(find.text('教务查询').hitTestable(), findsOneWidget);
         await _capturePage(tester, 'settings-query-service-$label');
 
         await tester.pumpWidget(const SizedBox.shrink());
@@ -1775,7 +1775,7 @@ void main() {
       await _capturePage(tester, 'settings-courses-$label');
       await tester.scrollUntilVisible(find.text('假期与调休'), 180);
       await tester.pumpAndSettle();
-      expectAlignedRows(['教务查询服务', '假期与调休']);
+      expectAlignedRows(['教务查询', '假期与调休']);
       expect(find.byTooltip('刷新假期与调休').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
       await _capturePage(tester, 'settings-courses-end-$label');
