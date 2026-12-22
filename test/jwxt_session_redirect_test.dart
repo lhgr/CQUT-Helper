@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cqut_helper/api/jwxt/jwxt_session.dart';
@@ -15,10 +14,13 @@ void main() {
 
     expect(adapter.schoolUris, isNotEmpty);
     expect(adapter.schoolUris.every((uri) => uri.scheme == 'https'), isTrue);
-    expect(adapter.schoolUris.map((uri) => uri.path), containsAll([
-      '/jwglxt/xtgl/login_slogin.html',
-      '/jwglxt/xtgl/index_initMenu.html',
-    ]));
+    expect(
+      adapter.schoolUris.map((uri) => uri.path),
+      containsAll([
+        '/jwglxt/xtgl/login_slogin.html',
+        '/jwglxt/xtgl/index_initMenu.html',
+      ]),
+    );
   });
 }
 
@@ -50,7 +52,11 @@ class _RedirectAdapter implements HttpClientAdapter {
     if (uri.host == 'jwxt.cqut.edu.cn') {
       schoolUris.add(uri);
       if (uri.path.endsWith('/login_slogin.html')) {
-        return _response('', 302, location: 'http://jwxt.cqut.edu.cn/jwglxt/xtgl/index_initMenu.html');
+        return _response(
+          '',
+          302,
+          location: 'http://jwxt.cqut.edu.cn/jwglxt/xtgl/index_initMenu.html',
+        );
       }
       if (uri.path.endsWith('/index_cxDbsy.html')) {
         return _response('<html>home</html>', 200);

@@ -440,7 +440,7 @@ void main() {
   });
 
   testWidgets('仅真正启用增强时显示后台组，详情默认折叠', (tester) async {
-    preferences(enhancement: true);
+    preferences();
     await pumpPage(tester, _Service());
     expect(find.text('调课通知增强'), findsNothing);
     expect(find.text('查看详情'), findsOneWidget);

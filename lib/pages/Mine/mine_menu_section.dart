@@ -1,6 +1,6 @@
-import 'package:cqut_helper/pages/Settings/app_settings_page.dart';
+import 'package:cqut_helper/pages/Academic/academic_services_page.dart';
 import 'package:cqut_helper/pages/MessageCenter/message_center_page.dart';
-import 'package:cqut_helper/pages/Exams/exams_page.dart';
+import 'package:cqut_helper/pages/Settings/app_settings_page.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,12 +18,14 @@ class MineMenuSection extends StatelessWidget {
         AppGroup(
           children: [
             AppGroupTile(
-              icon: Icons.assignment_outlined,
-              iconColor: Colors.deepPurple,
-              title: '考试安排',
-              subtitle: '查看考试时间与地点',
+              icon: Icons.school_outlined,
+              iconColor: Colors.indigo,
+              title: '教务服务',
+              subtitle: '考试、成绩、教室、选课与学业',
               onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const ExamsPage()),
+                MaterialPageRoute<void>(
+                  builder: (_) => const AcademicServicesPage(),
+                ),
               ),
             ),
             AppGroupTile(
@@ -40,7 +42,7 @@ class MineMenuSection extends StatelessWidget {
             AppGroupTile(
               icon: Icons.settings_outlined,
               title: '设置',
-              subtitle: '教务查询、课表、提醒与外观',
+              subtitle: '教务查询开关、课表、提醒与外观',
               onTap: () => openAppSettings(context),
             ),
           ],
@@ -49,11 +51,9 @@ class MineMenuSection extends StatelessWidget {
         SizedBox(
           width: double.infinity,
           child: OutlinedButton.icon(
-            onPressed: () {
-              showMineLogoutDialog(context);
-            },
+            onPressed: () => showMineLogoutDialog(context),
             icon: const Icon(Icons.logout),
-            label: const Text("退出登录"),
+            label: const Text('退出登录'),
             style: OutlinedButton.styleFrom(
               foregroundColor: Theme.of(context).colorScheme.error,
               side: BorderSide(

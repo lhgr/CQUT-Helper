@@ -180,6 +180,8 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: MineMenuSection())),
       );
+      await tester.tap(find.text('教务服务'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('考试安排'));
       await tester.pumpAndSettle();
       expect(find.text('计算机网络'), findsOneWidget);
