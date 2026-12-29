@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 /// Keep page-specific layout in each feature, while common surfaces, controls
 /// and feedback components stay consistent here.
 abstract final class AppTheme {
+  static const String defaultFontFamily = 'PingFang';
   static const double cardRadius = 20;
   static const double controlRadius = 14;
   static const double groupRadius = 16;
@@ -101,8 +102,8 @@ abstract final class AppTheme {
       brightness: colorScheme.brightness,
       colorScheme: colorScheme,
       typography: typography,
-      fontFamily: fontFamily ?? androidSystemFont,
-      fontFamilyFallback: fontFamily == null || customFontFallback == null
+      fontFamily: fontFamily ?? defaultFontFamily,
+      fontFamilyFallback: customFontFallback == null
           ? null
           : [customFontFallback],
     );

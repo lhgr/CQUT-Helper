@@ -15,6 +15,7 @@ void main() {
   late List<MethodCall> saves;
   late List<String> launches;
   late List<String> nativeAlipayLaunches;
+  late List<MethodCall> nativeWeChatLaunches;
   late Set<String> rejectedSchemes;
   late bool canSave;
 
@@ -23,9 +24,11 @@ void main() {
     saves = [];
     launches = [];
     nativeAlipayLaunches = [];
+    nativeWeChatLaunches = [];
     rejectedSchemes = {};
     canSave = true;
     final alipayBytes = File('lib/assets/AliPay.jpg').readAsBytesSync();
+    final weChatBytes = File('lib/assets/WeChat.png').readAsBytesSync();
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMessageHandler(
@@ -33,7 +36,7 @@ void main() {
       (message) async => ByteData.sublistView(
         const StringCodec().decodeMessage(message) == 'lib/assets/AliPay.jpg'
             ? alipayBytes
-            : Uint8List.fromList([1, 2, 3]),
+            : weChatBytes,
       ),
     );
     messenger.setMockMethodCallHandler(donation, (call) async {
@@ -41,6 +44,10 @@ void main() {
         final url = (call.arguments as Map)['url'] as String;
         nativeAlipayLaunches.add(url);
         return !rejectedSchemes.contains(Uri.parse(url).scheme);
+      }
+      if (call.method == 'openWeChatScanner') {
+        nativeWeChatLaunches.add(call);
+        return !rejectedSchemes.contains('weixin');
       }
       saves.add(call);
       if (!canSave) throw PlatformException(code: 'permission_denied');
@@ -162,31 +169,83 @@ void main() {
     expect(find.text('支付宝收款码'), findsNothing);
   });
 
-  testWidgets('微信保存后提示并尝试跳转', (tester) async {
-    await openDialog(tester);
-    await tester.tap(find.text('微信'));
-    await tester.pumpAndSettle();
-    expect(saves.single.arguments, {
-      'fileName': 'WeChat.png',
-      'bytes': [1, 2, 3],
-    });
-    expect(find.text('赞赏码已保存，请在微信扫一扫中从相册选择。'), findsOneWidget);
-    expect(launches, isEmpty);
-    expect((await SharedPreferences.getInstance()).getBool(disabledKey), true);
-    await tester.pump(const Duration(seconds: 2));
-    expect(launches.single, 'weixin://dl/scan');
-  });
+  testWidgets(
+    '微信保存后提示并尝试跳转',
+    (tester) async {
+      await openDialog(tester);
+      await tester.tap(find.text('微信'));
+      await tester.pumpAndSettle();
+      expect(saves.single.arguments, {
+        'fileName': 'WeChat.png',
+        'bytes': File('lib/assets/WeChat.png').readAsBytesSync(),
+      });
+      expect(find.text('赞赏码已保存，请从微信扫一扫的相册中选择'), findsOneWidget);
+      expect(launches, isEmpty);
+      expect(nativeWeChatLaunches, isEmpty);
+      expect(
+        (await SharedPreferences.getInstance()).getBool(disabledKey),
+        true,
+      );
+      await tester.pump(const Duration(seconds: 2));
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        expect(nativeWeChatLaunches.single.arguments, isNull);
+        expect(launches, isEmpty);
+      } else {
+        expect(nativeWeChatLaunches, isEmpty);
+        expect(launches.single, 'weixin://dl/scan');
+      }
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
 
-  testWidgets('相册权限失败时提示并保留提醒', (tester) async {
+  testWidgets('微信保存失败时预览赞赏码并可重试', (tester) async {
     canSave = false;
     await openDialog(tester);
     await tester.tap(find.text('微信'));
     await tester.pumpAndSettle();
     expect(find.text('请在系统设置中允许访问相册，再保存赞赏码。'), findsOneWidget);
-    expect(launches, isEmpty);
+    expect(find.text('微信赞赏码'), findsOneWidget);
     expect(
       (await SharedPreferences.getInstance()).getBool(disabledKey),
       isNull,
     );
+    canSave = true;
+    await tester.tap(find.text('保存到相册'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(saves, hasLength(2));
+    expect(find.text('赞赏码已保存，请从微信扫一扫的相册中选择'), findsOneWidget);
+    expect(nativeWeChatLaunches, isEmpty);
+  });
+
+  testWidgets('微信扫码打开失败时，预览内手动保存不再跳转', (tester) async {
+    rejectedSchemes.add('weixin');
+    await openDialog(tester);
+    await tester.tap(find.text('微信'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('微信赞赏码'), findsOneWidget);
+    expect(nativeWeChatLaunches, hasLength(1));
+    await tester.tap(find.text('保存到相册'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(saves, hasLength(2));
+    expect(nativeWeChatLaunches, hasLength(1));
+    expect(find.text('微信赞赏码'), findsNothing);
+  });
+
+  testWidgets('长按微信可直接预览赞赏码', (tester) async {
+    await openDialog(tester);
+    await tester.longPress(find.text('微信'));
+    await tester.pumpAndSettle();
+    expect(find.text('微信赞赏码'), findsOneWidget);
+    expect(saves, isEmpty);
+    expect(nativeWeChatLaunches, isEmpty);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
   });
 }

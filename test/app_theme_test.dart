@@ -4,7 +4,7 @@ import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/theme/app_theme_catalog.dart';
 import 'package:cqut_helper/theme/schedule_course_card_theme.dart';
 import 'package:flutter/foundation.dart'
-    show debugDefaultTargetPlatformOverride, defaultTargetPlatform;
+    show debugDefaultTargetPlatformOverride;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -68,15 +68,11 @@ void main() {
           : AppTheme.dark;
       final standard = build(scheme);
       final custom = build(scheme, fontFamily: 'Custom');
-      final expectedFallback = defaultTargetPlatform == TargetPlatform.android
-          ? 'sans-serif'
-          : standard.textTheme.bodyMedium!.fontFamily;
+      final expectedFallback =
+          standard.textTheme.bodyMedium!.fontFamilyFallback!;
 
       expect(custom.textTheme.bodyMedium!.fontFamily, 'Custom');
-      expect(
-        custom.textTheme.bodyMedium!.fontFamilyFallback,
-        contains(expectedFallback),
-      );
+      expect(custom.textTheme.bodyMedium!.fontFamilyFallback, expectedFallback);
       expect(custom.appBarTheme.titleTextStyle!.fontFamily, 'Custom');
       expect(
         custom.filledButtonTheme.style!.textStyle!.resolve({})!.fontFamily,
@@ -88,7 +84,7 @@ void main() {
       );
     });
 
-    test('Android ${brightness.name} 主题默认使用系统通用字体', () {
+    test('Android ${brightness.name} 主题默认使用苹方并回退系统字体', () {
       final previousPlatform = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       try {
@@ -103,7 +99,13 @@ void main() {
         final standard = build(scheme);
         final custom = build(scheme, fontFamily: 'Custom');
 
-        expect(standard.textTheme.bodyMedium!.fontFamily, 'sans-serif');
+        expect(
+          standard.textTheme.bodyMedium!.fontFamily,
+          AppTheme.defaultFontFamily,
+        );
+        expect(standard.textTheme.bodyMedium!.fontFamilyFallback, [
+          'sans-serif',
+        ]);
         expect(custom.textTheme.bodyMedium!.fontFamily, 'Custom');
         expect(custom.textTheme.bodyMedium!.fontFamilyFallback, ['sans-serif']);
       } finally {
@@ -111,7 +113,7 @@ void main() {
       }
     });
 
-    test('iOS ${brightness.name} 主题保留平台字体与自定义回退', () {
+    test('iOS ${brightness.name} 主题保留平台字体回退', () {
       final previousPlatform = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
@@ -127,10 +129,13 @@ void main() {
         final custom = build(scheme, fontFamily: 'Custom');
 
         expect(custom.textTheme.bodyMedium!.fontFamily, 'Custom');
+        final fallback = standard.textTheme.bodyMedium!.fontFamilyFallback!;
         expect(
-          custom.textTheme.bodyMedium!.fontFamilyFallback,
-          contains(standard.textTheme.bodyMedium!.fontFamily),
+          standard.textTheme.bodyMedium!.fontFamily,
+          AppTheme.defaultFontFamily,
         );
+        expect(fallback, isNotEmpty);
+        expect(custom.textTheme.bodyMedium!.fontFamilyFallback, fallback);
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
       }

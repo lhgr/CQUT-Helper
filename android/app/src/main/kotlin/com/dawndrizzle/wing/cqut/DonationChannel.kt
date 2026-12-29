@@ -37,6 +37,10 @@ internal class DonationChannel(private val activity: FlutterActivity) {
         result.success(!url.isNullOrBlank() && openAlipay(url))
         return@setMethodCallHandler
       }
+      if (call.method == "openWeChatScanner") {
+        result.success(openWeChatScanner())
+        return@setMethodCallHandler
+      }
       if (call.method != "saveImage") {
         result.notImplemented()
         return@setMethodCallHandler
@@ -69,9 +73,18 @@ internal class DonationChannel(private val activity: FlutterActivity) {
     }
   }
 
-  private fun openAlipay(url: String): Boolean {
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-      .setPackage("com.eg.android.AlipayGphone")
+  private fun openAlipay(url: String): Boolean = startExternalActivity(
+    Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.eg.android.AlipayGphone"),
+  )
+
+  private fun openWeChatScanner(): Boolean = startExternalActivity(
+    Intent()
+      .setClassName("com.tencent.mm", "com.tencent.mm.ui.LauncherUI")
+      .putExtra("LauncherUI.From.Scaner.Shortcut", true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+  )
+
+  private fun startExternalActivity(intent: Intent): Boolean {
     return try {
       activity.startActivity(intent)
       true

@@ -519,18 +519,23 @@ class _MainNavigationBar extends StatelessWidget {
           }),
         ),
         child: NavigationBar(
-          height: 60,
+          height: 56,
           labelPadding: const EdgeInsets.only(top: 2),
-          labelTextStyle: showWallpaper
-              ? WidgetStateProperty.resolveWith((states) {
-                  return theme.textTheme.labelMedium?.copyWith(
-                    color: colors.onSurface,
-                    fontWeight: states.contains(WidgetState.selected)
+          labelTextStyle: WidgetStateProperty.resolveWith((states) {
+            final selected = states.contains(WidgetState.selected);
+            return theme.textTheme.labelMedium?.copyWith(
+              color: showWallpaper
+                  ? colors.onSurface
+                  : selected
+                  ? colors.primary
+                  : colors.onSurfaceVariant,
+              fontWeight: selected
+                  ? showWallpaper
                         ? FontWeight.w700
-                        : FontWeight.w500,
-                  );
-                })
-              : null,
+                        : FontWeight.w600
+                  : FontWeight.w500,
+            );
+          }),
           labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
           indicatorShape: const StadiumBorder(),
           indicatorColor: colors.secondaryContainer,

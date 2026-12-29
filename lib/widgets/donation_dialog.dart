@@ -9,17 +9,33 @@ const _launchDelay = Duration(seconds: 2);
 const _alipayPaymentCode = 'https://qr.alipay.com/fkx17340ieeg6jozroyjpbe';
 const _alipayScanner = 'alipays://platformapi/startapp?appId=10000007';
 const _alipayFileName = 'AliPay.jpg';
+const _weChatFileName = 'WeChat.png';
+const _weChatSaved = '赞赏码已保存，请从微信扫一扫的相册中选择';
+bool _donationInProgress = false;
 
-enum _DonationChoice { disable, alipay, alipaySave, wechat }
+enum _DonationChoice { disable, alipay, alipaySave, wechat, wechatSave }
 
 Future<void> showDonationDialog(BuildContext context) async {
+  if (_donationInProgress) return;
+  _donationInProgress = true;
+  try {
+    await _runDonationDialog(context);
+  } finally {
+    _donationInProgress = false;
+  }
+}
+
+Future<void> _runDonationDialog(BuildContext context) async {
   final sourceRoute = ModalRoute.of(context);
+  bool isForegroundRoute() =>
+      sourceRoute?.isCurrent != false &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   final choice = await showDialog<_DonationChoice>(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('赞赏开发者'),
       content: const Text(
-        '如果这个应用帮到了你，欢迎赞赏支持。点按支付宝尝试打开付款页，长按可查看收款码。点按微信可保存赞赏码到相册。',
+        '如果这个应用帮到了你，欢迎赞赏支持。点按支付宝尝试打开付款页，点按微信将赞赏码保存到相册。长按支付宝或微信可查看二维码。',
       ),
       actions: [
         TextButton(
@@ -33,6 +49,7 @@ Future<void> showDonationDialog(BuildContext context) async {
         ),
         FilledButton.tonal(
           onPressed: () => Navigator.pop(context, _DonationChoice.wechat),
+          onLongPress: () => Navigator.pop(context, _DonationChoice.wechatSave),
           child: const Text('微信'),
         ),
       ],
@@ -49,52 +66,89 @@ Future<void> showDonationDialog(BuildContext context) async {
     return;
   }
 
-  final isWeChat = choice == _DonationChoice.wechat;
-  if (!context.mounted || (!isWeChat && !await _showAlipayCode(context))) {
+  if (!context.mounted || !isForegroundRoute()) return;
+  if (choice == _DonationChoice.wechatSave) {
+    await _offerWeChatCode(context);
     return;
   }
-  final (appName, fileName) = isWeChat
-      ? ('微信', 'WeChat.png')
-      : ('支付宝', _alipayFileName);
+  final isWeChat = choice == _DonationChoice.wechat;
+  if (!isWeChat &&
+      !await _showDonationCode(context, '支付宝收款码', _alipayFileName)) {
+    return;
+  }
+  final fileName = isWeChat ? _weChatFileName : _alipayFileName;
 
   final saveError = await _saveDonationImage(fileName);
   if (saveError != null) {
-    if (context.mounted) _showMessage(context, saveError);
+    if (!context.mounted || !isForegroundRoute()) return;
+    if (isWeChat) {
+      await _offerWeChatCode(context, saveError);
+    } else {
+      _showMessage(context, saveError);
+    }
     return;
   }
 
   await DonationReminder.disable();
-  if (!context.mounted) return;
-  _showMessage(context, '赞赏码已保存，请在$appName扫一扫中从相册选择。');
+  if (!context.mounted || !isForegroundRoute()) return;
+  _showMessage(context, isWeChat ? _weChatSaved : '赞赏码已保存，请在支付宝扫一扫中从相册选择。');
   await Future<void>.delayed(_launchDelay);
-  if (!context.mounted ||
-      sourceRoute?.isCurrent == false ||
-      WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-    return;
-  }
+  if (!context.mounted || !isForegroundRoute()) return;
   final opened = isWeChat
-      ? await _openExternal('weixin://dl/scan')
+      ? await _openApp('openWeChatScanner', 'weixin://dl/scan')
       : await _openAlipay(_alipayScanner);
-  if (opened || !context.mounted) return;
-  _showMessage(context, '请手动打开$appName的扫一扫，从相册选择赞赏码。');
+  if (opened || !context.mounted || !isForegroundRoute()) return;
+  if (isWeChat) {
+    await _offerWeChatCode(context, '请手动打开微信扫一扫，从相册选择赞赏码。');
+  } else {
+    _showMessage(context, '请手动打开支付宝的扫一扫，从相册选择赞赏码。');
+  }
 }
 
-Future<bool> _showAlipayCode(BuildContext context) async {
+Future<void> _offerWeChatCode(BuildContext context, [String? message]) async {
+  if (!await _showDonationCode(
+    context,
+    '微信赞赏码',
+    _weChatFileName,
+    message: message,
+  )) {
+    return;
+  }
+  final error = await _saveDonationImage(_weChatFileName);
+  if (error == null) await DonationReminder.disable();
+  if (context.mounted) _showMessage(context, error ?? _weChatSaved);
+}
+
+Future<bool> _showDonationCode(
+  BuildContext context,
+  String title,
+  String fileName, {
+  String? message,
+}) async {
   return await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           scrollable: true,
-          title: const Text('支付宝收款码'),
-          content: const ColoredBox(
-            color: Colors.white,
-            child: Padding(
-              padding: EdgeInsets.all(12),
-              child: Image(
-                image: ExactAssetImage('lib/assets/$_alipayFileName'),
-                width: 272,
-                semanticLabel: '支付宝收款二维码',
+          title: Text(title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (message != null) ...[
+                Text(message),
+                const SizedBox(height: 12),
+              ],
+              ColoredBox(
+                color: Colors.white,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Image(
+                    image: ExactAssetImage('lib/assets/$fileName'),
+                    width: 272,
+                    semanticLabel: title,
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
           actions: [
             TextButton(
@@ -121,13 +175,19 @@ Future<bool> _openAlipayPayment() async {
       );
 }
 
-Future<bool> _openAlipay(String url) async {
+Future<bool> _openAlipay(String url) =>
+    _openApp('openAlipay', url, {'url': url});
+
+Future<bool> _openApp(
+  String androidMethod,
+  String url, [
+  Map<String, String>? arguments,
+]) async {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
     return _openExternal(url);
   }
   try {
-    return await _channel.invokeMethod<bool>('openAlipay', {'url': url}) ??
-        false;
+    return await _channel.invokeMethod<bool>(androidMethod, arguments) ?? false;
   } on PlatformException {
     return false;
   } on MissingPluginException {

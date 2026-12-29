@@ -1871,10 +1871,25 @@ void main() {
       expect(tester.takeException(), isNull);
       await _capturePage(tester, 'main-schedule-dark-wallpaper-light-app-390');
 
+      final mine = find.widgetWithText(NavigationDestination, '我的');
+      final mineIcon = find.descendant(of: mine, matching: find.byType(Icon));
+      final mineLabel = find.descendant(of: mine, matching: find.text('我的'));
+      final iconBounds = tester.getRect(mineIcon);
+      final labelBounds = tester.getRect(mineLabel);
+      void expectStableNavigation() {
+        expect(tester.getRect(mineIcon), iconBounds);
+        expect(tester.getRect(mineLabel), labelBounds);
+      }
+
       await tester.tap(
         find.descendant(of: navigation, matching: find.text('今日')),
       );
+      await tester.pump();
+      expectStableNavigation();
+      await tester.pump(const Duration(milliseconds: 150));
+      expectStableNavigation();
       await tester.pumpAndSettle();
+      expectStableNavigation();
       expect(
         tester.widget<ScheduleBackgroundLayer>(wallpaper).visible,
         isFalse,
