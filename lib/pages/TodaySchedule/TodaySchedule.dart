@@ -12,6 +12,9 @@ import 'package:cqut_helper/pages/TodaySchedule/widgets/daily_quote_card.dart';
 import 'package:cqut_helper/utils/schedule_date.dart';
 import 'package:cqut_helper/utils/academic_calendar_resolver.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/schedule_diagnostics.dart';
+import 'package:cqut_helper/pages/ClassSchedule/controllers/schedule_week_loader.dart'
+    show ScheduleCredentialsUnavailable;
 import 'package:cqut_helper/utils/widget_navigation.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 import 'package:cqut_helper/pages/Login/Login.dart';
@@ -262,19 +265,35 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
   Future<void> _loadSchedule({
     bool forceRefresh = false,
     bool widgetSync = false,
-  }) => AppLogger.I.runWithTraceIdAsync(
-    AppLogger.I.currentTraceId ?? AppLogger.I.newTraceId(),
-    () => _loadScheduleInOperation(
+    String? trigger,
+  }) => AppLogger.I.operation(
+    'schedule.todayLoad',
+    trigger:
+        trigger ??
+        (widgetSync
+            ? 'widget_manual_refresh'
+            : forceRefresh
+            ? 'manual_refresh'
+            : 'page_opened'),
+    body: (operation) => _loadScheduleInOperation(
+      operation,
       forceRefresh: forceRefresh,
       widgetSync: widgetSync,
     ),
   );
 
-  Future<void> _loadScheduleInOperation({
+  Future<void> _loadScheduleInOperation(
+    DiagnosticOperation operation, {
     required bool forceRefresh,
     required bool widgetSync,
   }) async {
-    if (!mounted || _refreshing) return;
+    if (!mounted || _refreshing) {
+      operation.finish(
+        'skipped',
+        reason: mounted ? 'refresh_in_progress' : 'page_disposed',
+      );
+      return;
+    }
     setState(() {
       _refreshing = true;
       if (forceRefresh) {
@@ -305,6 +324,11 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
             _loading = false;
             _dataSource = '缓存';
           });
+          AppLogger.I.step(
+            'schedule.pageApplied',
+            outcome: 'succeeded',
+            fields: {'data_source': 'disk_cache', 'week': cached.weekNum},
+          );
           final term = (cached.yearTerm ?? '').trim();
           if (term.isNotEmpty) await _loadAcademicCalendar(term);
           await _loadRefreshSnapshot();
@@ -319,13 +343,23 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
           forceRefresh || cached == null || !cacheCoversToday || !cacheIsFresh;
 
       if (shouldFetchNetwork) {
+        final before = _scheduleData;
         final networkData = await _controller.loadFromNetwork(
           persistLastViewed: false,
           updateWidgetPins: false,
           trigger: forceRefresh ? 'today_manual_refresh' : 'today_initial_load',
         );
         _controller.processLoadedData(networkData);
-        if (!mounted) return;
+        if (!mounted) {
+          AppLogger.I.step(
+            'schedule.pageApplied',
+            outcome: 'skipped',
+            reason: 'page_disposed',
+          );
+          operation.finish('skipped', reason: 'page_disposed');
+          return;
+        }
+        recordScheduleDataCompared(before, networkData);
         setState(() {
           final term = (networkData.yearTerm ?? '').trim();
           if (_academicCalendarTerm != term) {
@@ -336,7 +370,18 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
           _error = null;
           _dataSource = '在线';
         });
+        AppLogger.I.step(
+          'schedule.pageApplied',
+          outcome: 'succeeded',
+          fields: {'data_source': 'network', 'week': networkData.weekNum},
+        );
         await _loadRefreshSnapshot();
+      } else {
+        AppLogger.I.step(
+          'schedule.networkLoad',
+          outcome: 'skipped',
+          reason: 'cache_fresh',
+        );
       }
       final term = (_scheduleData?.yearTerm ?? '').trim();
       if (term.isNotEmpty) {
@@ -351,18 +396,15 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
               : ScheduleWidgetRefreshFailure.generic,
         );
       }
-      AppLogger.I.logOperationOutcome(
-        'TodaySchedule',
-        'Failed to load today schedule',
-        outcome: 'failed',
-        error: e,
-        stackTrace: stackTrace,
-        fields: {
-          'stage': 'today_page_load',
-          'trigger': forceRefresh
-              ? 'today_manual_refresh'
-              : 'today_initial_load',
-        },
+      if (e is ScheduleCredentialsUnavailable) {
+        operation.finish('skipped', reason: e.reason);
+      } else {
+        operation.finish('failed', error: e, stackTrace: stackTrace);
+      }
+      AppLogger.I.step(
+        'schedule.pageApplied',
+        outcome: 'skipped',
+        reason: 'load_failed',
       );
       if (!mounted) return;
       final term = (_scheduleData?.yearTerm ?? '').trim();
@@ -441,7 +483,7 @@ class _TodayScheduleViewState extends State<TodayScheduleView> {
     setState(() => _reauthenticating = true);
     try {
       if (!await requestReauthentication(context) || !mounted) return;
-      await _loadSchedule(forceRefresh: true);
+      await _loadSchedule(forceRefresh: true, trigger: 'reauthenticated');
     } finally {
       if (mounted) setState(() => _reauthenticating = false);
     }

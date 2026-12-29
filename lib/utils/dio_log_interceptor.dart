@@ -16,16 +16,31 @@ class DioLogInterceptor extends Interceptor {
   static const forwardRequestId = 'diagnostic_forward_request_id';
 
   static const _startKey = '__diagnostic_start';
+
+  /// Explicit operation identifiers take precedence over the caller's zone.
+  static const operationId = 'diagnostic_operation_id';
+
   static const _traceKey = '__diagnostic_operation';
   static const _requestKey = '__diagnostic_request';
-  static const _inferredKey = '__diagnostic_inferred';
+  static const _failureKey = '__diagnostic_http_failure';
+
+  static String? capturedOperationId(RequestOptions options) =>
+      options.extra[_traceKey] as String?;
+
+  static String? capturedRequestId(RequestOptions options) =>
+      options.extra[_requestKey] as String?;
+
+  static String? capturedFailure(RequestOptions options) =>
+      options.extra[_failureKey] as String?;
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    options.extra[_failureKey] = null;
     options.extra[_startKey] = Stopwatch()..start();
-    options.extra[_traceKey] = logger.currentTraceId ?? logger.newTraceId();
-    options.extra[_inferredKey] =
-        logger.currentTraceId == null || logger.currentTraceInferred;
+    final explicit = options.extra[operationId];
+    options.extra[_traceKey] = explicit is String && explicit.isNotEmpty
+        ? explicit
+        : logger.currentTraceId ?? logger.newTraceId();
     final requestId = logger.newTraceId();
     options.extra[_requestKey] = requestId;
     if (options.extra[forwardRequestId] == true) {
@@ -37,13 +52,16 @@ class DioLogInterceptor extends Interceptor {
       'diagnostic_attempt': Zone.current[diagnosticAttemptZoneKey],
       'diagnostic_max_attempts': Zone.current[diagnosticMaxAttemptsZoneKey],
       'diagnostic_fallback': Zone.current[diagnosticFallbackZoneKey],
-      'diagnostic_retry_group_id': Zone.current[diagnosticRetryGroupZoneKey],
+      'diagnostic_retry_group_id': logger.currentRetryGroupId,
     }.entries) {
-      if (entry.value != null) {
-        options.extra.putIfAbsent(entry.key, () => entry.value);
+      if (entry.value == null) {
+        options.extra.remove(entry.key);
+      } else {
+        options.extra[entry.key] = entry.value;
       }
     }
     final retryGroupId = options.extra['diagnostic_retry_group_id'];
+    options.extra.remove('diagnostic_retry_request_slot');
     if (retryGroupId is String) {
       options.extra['diagnostic_retry_request_slot'] = logger
           .captureRetryRequestSlot(
@@ -55,9 +73,11 @@ class DioLogInterceptor extends Interceptor {
             uri: sanitizeUriForLogging(options.uri),
           );
     }
-    logger.runWithTraceId(
-      options.extra[_traceKey] as String,
-      () => logger.debug(tag, '请求开始', fields: _fields(options)),
+    logger.request(
+      'request.started',
+      tag,
+      outcome: 'started',
+      fields: _fields(options),
     );
     handler.next(options);
   }
@@ -74,7 +94,6 @@ class DioLogInterceptor extends Interceptor {
     'duration_ms':
         ?(options.extra[_startKey] as Stopwatch?)?.elapsedMilliseconds,
     'trace_id': options.extra[_traceKey],
-    'operation_inferred': options.extra[_inferredKey] == true,
     'request_id': options.extra[_requestKey],
     if (options.extra['diagnostic_retry_group_id'] is String)
       'retry_group_id': options.extra['diagnostic_retry_group_id'],
@@ -139,54 +158,60 @@ class DioLogInterceptor extends Interceptor {
   void onResponse(Response response, ResponseInterceptorHandler handler) {
     final options = response.requestOptions;
     final status = response.statusCode;
-    if (status != null && status >= 400 && !_expectedStatus(options, status)) {
-      logger.info(
-        tag,
-        'HTTP 请求失败',
-        fields: {
-          ..._fields(options, status: status),
-          ..._responseFields(response),
-          'diagnostic_kind': 'attempt',
-          'outcome': 'failed',
-          'reason': 'HTTP $status',
+    final expected = _expectedStatus(options, status);
+    final failed = status != null && status >= 400 && !expected;
+    final requiresValidation =
+        options.extra['diagnostic_validate_response'] == true;
+    final eventId = logger.request(
+      'request.transport',
+      tag,
+      outcome: expected
+          ? 'skipped'
+          : failed
+          ? 'failed'
+          : requiresValidation
+          ? 'received'
+          : 'succeeded',
+      reason: expected
+          ? 'expected_http_status'
+          : failed
+          ? 'HTTP $status'
+          : null,
+      fields: {
+        ..._fields(options, status: status),
+        ..._responseFields(response),
+        if (failed)
           'error_category': classifyDiagnosticError(
             response,
             stage: 'http_response',
             statusCode: status,
             module: tag,
           ),
-        },
-      );
-    } else {
-      logger.debug(
-        tag,
-        '请求完成',
-        fields: {
-          ..._fields(options, status: status),
-          if (!_expectedStatus(options, status) &&
-              options.extra['diagnostic_validate_response'] != true)
-            'diagnostic_kind': 'attempt',
-          'outcome': 'succeeded',
-          'status': 'success',
-        },
-      );
-    }
+      },
+    );
+    if (failed) options.extra[_failureKey] = eventId;
     handler.next(response);
   }
 
   /// API payload checks run after Dio's transport interceptor has returned.
-  void logValidationFailure(Response response, Object error, StackTrace stack) {
-    logger.info(
+  void logValidationFailure(
+    Response response,
+    Object error,
+    StackTrace stack, {
+    String? reason,
+  }) {
+    logger.request(
+      'request.validated',
       tag,
-      '接口响应校验失败',
+      outcome: 'failed',
       error: error,
       stackTrace: stack,
+      reason: reason,
       fields: {
         ..._fields(response.requestOptions, status: response.statusCode),
-        'diagnostic_kind': 'attempt',
-        'outcome': 'failed',
-        'error_category': 'DATA_PARSE_FAILED',
-        'validation_failed': true,
+        'error_category':
+            classifyDiagnosticError(error, stage: 'response_decode') ??
+            'DATA_PARSE_FAILED',
       },
     );
   }
@@ -209,40 +234,32 @@ class DioLogInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
     final options = err.requestOptions;
-    final details = diagnosticErrorDetails(err);
-    final fields = {
-      ..._fields(options, status: err.response?.statusCode),
-      ..._responseFields(err.response),
-      ...details,
-      'dio_type': err.type.name,
-      if (!_expectedStatus(options, err.response?.statusCode))
-        'error_category': classifyDiagnosticError(
-          err,
-          stage: 'http_request',
-          module: tag,
-        ),
-      'status': err.type == DioExceptionType.cancel ? 'cancelled' : 'failed',
-    };
-    if (err.type == DioExceptionType.cancel ||
-        _expectedStatus(options, err.response?.statusCode)) {
-      logger.info(
-        tag,
-        err.type == DioExceptionType.cancel ? '请求取消' : '服务处于预期关闭状态',
-        fields: fields,
-      );
-    } else {
-      logger.info(
-        tag,
-        '网络请求失败',
-        error: err,
-        stackTrace: err.stackTrace,
-        fields: {
-          ...fields,
-          'diagnostic_kind': 'attempt',
-          'reason': safeDiagnosticErrorSummary(err),
-        },
-      );
-    }
+    final status = err.response?.statusCode;
+    final cancelled = err.type == DioExceptionType.cancel;
+    final expected = _expectedStatus(options, status);
+    final failed = !cancelled && !expected;
+    logger.request(
+      'request.transport',
+      tag,
+      outcome: cancelled
+          ? 'cancelled'
+          : expected
+          ? 'skipped'
+          : 'failed',
+      reason: cancelled
+          ? 'request_cancelled'
+          : expected
+          ? 'expected_http_status'
+          : null,
+      error: failed ? err : null,
+      stackTrace: failed ? err.stackTrace : null,
+      fields: {
+        ..._fields(options, status: status),
+        ..._responseFields(err.response),
+        if (failed) ...diagnosticErrorDetails(err),
+        'dio_type': err.type.name,
+      },
+    );
     handler.next(err);
   }
 

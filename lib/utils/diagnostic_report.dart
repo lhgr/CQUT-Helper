@@ -1,580 +1,450 @@
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:crypto/crypto.dart';
+import 'package:archive/archive_io.dart';
 
-/// Plain values only, so rendering can run outside the UI isolate.
-class DiagnosticReportInput {
-  const DiagnosticReportInput({
+class DiagnosticCoverage {
+  const DiagnosticCoverage({
     required this.records,
-    required this.budget,
-    required this.now,
-    required this.version,
-    required this.device,
-    required this.sessionId,
-    required this.dropped,
-    required this.writeErrors,
+    required this.unreadableRecords,
+    required this.firstAt,
+    required this.lastAt,
   });
-  final List<Map<String, Object?>> records;
-  final int budget, dropped, writeErrors;
-  final DateTime now;
-  final String version, device, sessionId;
+
+  final int records;
+  final int unreadableRecords;
+  final DateTime? firstAt;
+  final DateTime? lastAt;
+
+  Map<String, Object?> toJson() => {
+    'records': records,
+    'unreadableRecords': unreadableRecords,
+    'firstAt': firstAt?.toIso8601String(),
+    'lastAt': lastAt?.toIso8601String(),
+  };
 }
 
-Map<String, int> diagnosticReportStatistics(List<Map<String, Object?>> rows) {
-  var original = 0,
-      repeated = 0,
-      warnings = 0,
-      errors = 0,
-      fatals = 0,
-      unknown = 0,
-      allWarnings = 0,
-      allErrors = 0,
-      allFatals = 0,
-      attempts = 0,
-      failedAttempts = 0,
-      unknownOperationRoots = 0,
-      reportRecoveries = 0,
-      succeededOperations = 0,
-      failedOperations = 0,
-      skippedOperations = 0;
-  final roots = <String>{},
-      operations = <String>{},
-      inferredOperations = <String>{},
-      failedOperationIds = <String>{};
-  final terminalByOperation = <String, Map<String, Object?>>{};
-  final recoveredRoots = <Object?>{};
-  for (final row in rows) {
-    if (row['derivedBy'] == 'report') continue;
-    if (row['kind'] == 'recovery') {
-      recoveredRoots.add(
-        row['resolvesIncidentId'] ??
-            (row['fields'] as Map?)?['related_root_event_id'] ??
-            row['rootEventId'],
+/// The index holds byte locations and the fields needed to link operations and
+/// exceptions. Full records are decoded one at a time on the export isolate.
+DiagnosticCoverage writeDiagnosticReport(List<File> files, File report) {
+  final streams = <InputFileStream>[];
+  final locations = <_Location>[];
+  var unreadable = 0;
+  try {
+    for (final file in files) {
+      final stream = InputFileStream(file.path, bufferSize: 16 * 1024);
+      final fileIndex = streams.length;
+      streams.add(stream);
+      while (!stream.isEOS) {
+        final offset = stream.position;
+        while (!stream.isEOS && stream.readByte() != 0x0a) {}
+        final length = stream.position - offset;
+        final row = _readRow(stream, offset, length);
+        final timestamp = DateTime.tryParse(_text(row?['ts']) ?? '')?.toUtc();
+        if (row == null || timestamp == null || _text(row['eventId']) == null) {
+          unreadable++;
+          continue;
+        }
+        locations.add(
+          _Location(fileIndex, offset, length, timestamp, _Event.fromRow(row)),
+        );
+      }
+    }
+    locations.sort((a, b) {
+      final order = a.at.compareTo(b.at);
+      if (order != 0) return order;
+      final fileOrder = a.file.compareTo(b.file);
+      return fileOrder == 0 ? a.offset.compareTo(b.offset) : fileOrder;
+    });
+
+    final coverage = DiagnosticCoverage(
+      records: locations.length,
+      unreadableRecords: unreadable,
+      firstAt: locations.firstOrNull?.at,
+      lastAt: locations.lastOrNull?.at,
+    );
+    final summary = _ReportSummary();
+    for (final location in locations) {
+      summary.accept(location.event);
+    }
+
+    final output = OutputFileStream(report.path, bufferSize: 64 * 1024);
+    try {
+      void line(String text) => output.writeBytes(utf8.encode('$text\n'));
+
+      line('CQUT 问题日志');
+      line('一、未恢复异常');
+      summary.writeFailures(line, recovered: false);
+      line('');
+      line('二、已恢复异常');
+      summary.writeFailures(line, recovered: true);
+      line('');
+      line('三、操作时间线');
+      final first = coverage.firstAt;
+      final last = coverage.lastAt;
+      line(
+        first == null
+            ? '暂无可读记录'
+            : '覆盖时间（UTC） ${first.toIso8601String()} 至 ${last!.toIso8601String()}，${coverage.records} 条记录',
+      );
+      if (unreadable > 0) {
+        line('有 $unreadable 条记录无法解析，请查看压缩包内原始 JSONL。');
+      }
+
+      final introduced = <String>{};
+      for (final location in locations) {
+        final event = location.event;
+        final operationId = event.operationId;
+        if (operationId != null && introduced.add(operationId)) {
+          final operation = summary.operations[operationId]!;
+          final name = operation.name ?? event.name;
+          line('');
+          line('操作 $operationId  ${_eventLabel(name)}  ${operation.label}');
+        }
+        final row = _readRow(
+          streams[location.file],
+          location.offset,
+          location.length,
+        )!;
+        line(_timelineLine(location, row));
+      }
+    } finally {
+      output.closeSync();
+    }
+    return coverage;
+  } finally {
+    for (final stream in streams) {
+      stream.closeSync();
+    }
+  }
+}
+
+Map<String, Object?>? _readRow(InputFileStream stream, int offset, int length) {
+  try {
+    final value = jsonDecode(
+      utf8.decode(stream.file.readBytes(offset, length)),
+    );
+    return value is Map<String, Object?> ? value : null;
+  } on FormatException {
+    return null;
+  }
+}
+
+String? _text(Object? value) =>
+    value is String && value.isNotEmpty ? value : null;
+
+class _Location {
+  const _Location(this.file, this.offset, this.length, this.at, this.event);
+  final int file, offset, length;
+  final DateTime at;
+  final _Event event;
+}
+
+class _Event {
+  _Event.fromRow(Map<String, Object?> row)
+    : id = row['eventId'] as String,
+      operationId = _text(row['operationId']),
+      name = _text(row['name']) ?? 'unknown',
+      kind = _text(row['kind']) ?? 'event',
+      source = _text(row['source']) ?? 'unknown',
+      level = _text(row['level']) ?? 'info',
+      stepId = _text(row['stepId']),
+      retryGroupId = _text(row['retryGroupId']),
+      cause = _text(row['causeEventId']),
+      outcome = _text(row['outcome']) ?? _text(_fields(row)['outcome']),
+      reason = _text(row['reason']) ?? _text(_fields(row)['reason']),
+      hasException = _fields(row)['errorType'] is String,
+      branch =
+          _fields(row)['branch'] == true ||
+          {
+            'widget.nativeSubmitted',
+            'widget.nativeFailed',
+            'widget.snapshotRead',
+          }.contains(row['name']);
+
+  final String id, name, kind, source, level;
+  final String? operationId, stepId, retryGroupId, cause, outcome, reason;
+  final bool branch, hasException;
+
+  bool get failed {
+    if (kind == 'operation') {
+      return outcome == 'failed' && (hasException || cause != null);
+    }
+    return kind == 'error' ||
+        level == 'error' ||
+        level == 'fatal' ||
+        outcome == 'failed';
+  }
+
+  bool get confirmsStep =>
+      (outcome == 'succeeded' &&
+          kind != 'operation' &&
+          (kind != 'request' || name == 'request.validated')) ||
+      (outcome == 'submitted' && name == 'widget.nativeSubmitted');
+
+  (String, String?, String)? get stepKey {
+    final op = operationId;
+    final step = stepId;
+    if (op == null || step == null) return null;
+    return (op, retryGroupId, step);
+  }
+}
+
+Map<String, Object?> _fields(Map<String, Object?> row) {
+  final fields = row['fields'];
+  return fields is Map<String, Object?> ? fields : const {};
+}
+
+class _Failure {
+  _Failure(this.event);
+  final _Event event;
+  String? recoveryId;
+}
+
+class _ReportSummary {
+  final operations = <String, _Operation>{};
+  final _failures = <_Failure>[];
+  final _failureForEvent = <String, _Failure>{};
+  final _pendingSteps = <(String, String?, String), List<_Failure>>{};
+
+  void accept(_Event event) {
+    final op = event.operationId;
+    if (op != null) {
+      operations.putIfAbsent(op, _Operation.new).accept(event);
+    }
+    final referenced = _failureForEvent[event.cause];
+    final cause = referenced?.event.operationId == op ? referenced : null;
+    final stepKey = event.stepKey;
+    if (event.failed) {
+      final root = cause ?? _Failure(event);
+      _failureForEvent[event.id] = root;
+      if (cause != null) return;
+      _failures.add(root);
+      if (stepKey != null) {
+        _pendingSteps.putIfAbsent(stepKey, () => []).add(root);
+      }
+      return;
+    }
+    if (!event.confirmsStep) return;
+    if (cause != null) cause.recoveryId ??= event.id;
+    if (stepKey != null) {
+      for (final failure in _pendingSteps.remove(stepKey) ?? <_Failure>[]) {
+        failure.recoveryId ??= event.id;
+      }
+    }
+  }
+
+  void writeFailures(void Function(String) line, {required bool recovered}) {
+    var any = false;
+    for (final failure in _failures) {
+      final recovery = failure.recoveryId;
+      if ((recovery != null) != recovered) continue;
+      any = true;
+      final event = failure.event;
+      final operation = event.operationId ?? '（无关联）';
+      final reason = event.reason;
+      line(
+        '• ${_eventLabel(event.name)}  操作 $operation  事件 ${event.id}'
+        '${reason == null ? '' : '  ${_reasonLabel(reason)}'}'
+        '${recovery == null ? '' : '  恢复证据 $recovery'}',
       );
     }
-    final operationId = row['operationId'];
-    if (!_isBusinessTerminal(row) ||
-        operationId is! String ||
-        operationId.isEmpty ||
-        row['operationInferred'] == true) {
-      continue;
-    }
-    final previous = terminalByOperation[operationId];
-    final at = DateTime.tryParse(row['timestamp']?.toString() ?? '');
-    final previousAt = DateTime.tryParse(
-      previous?['timestamp']?.toString() ?? '',
-    );
-    if (previous == null ||
-        at == null ||
-        previousAt == null ||
-        !at.isBefore(previousAt)) {
-      terminalByOperation[operationId] = row;
-    }
+    if (!any) line('无');
   }
-  const knownKinds = {
-    'incident',
-    'error',
-    'outcome',
-    'derived',
-    'attempt',
-    'operation',
-    'operation_outcome',
-    'recovery',
-    'retry_decision',
-    'breadcrumb',
-    'diagnostic',
-    'dropped',
-  };
-  for (final row in rows) {
-    final kind = row['kind'];
-    if (row['derivedBy'] == 'report') {
-      if (kind == 'recovery') reportRecoveries++;
-      continue;
-    }
-    if (_isBusinessTerminal(row)) {
-      switch (row['outcome']) {
-        case 'succeeded':
-          succeededOperations++;
-        case 'failed':
-          failedOperations++;
-        case 'skipped':
-          skippedOperations++;
-      }
-    }
-    final operationId = row['operationId'];
-    final terminal = terminalByOperation[operationId];
-    if (operationId is String &&
-        operationId.isNotEmpty &&
-        row['operationInferred'] != true &&
-        (terminal != null
-            ? terminal['outcome'] == 'failed'
-            : ({'incident', 'error', 'derived', 'outcome'}.contains(kind) &&
-                  row['outcome'] == 'failed' &&
-                  !recoveredRoots.contains(
-                    row['rootEventId'] ?? row['eventId'],
-                  )))) {
-      failedOperationIds.add(operationId);
-    }
-    final summary = kind == 'summary';
-    final count = summary ? (row['repeatCount'] as num?)?.toInt() ?? 0 : 1;
-    if (kind != 'dropped') original += count;
-    final countedKind = summary ? row['summarizedKind'] : kind;
-    var countRootLevel = true;
-    if (!knownKinds.contains(countedKind)) {
-      unknown += count;
-    }
-    if (countedKind == 'attempt') {
-      attempts += count;
-      if (row['outcome'] == 'failed') failedAttempts += count;
-    }
-    switch (row['level']) {
-      case 'warn':
-        allWarnings += count;
-      case 'error':
-        allErrors += count;
-      case 'fatal':
-        allFatals += count;
-    }
-    if (countedKind == 'error' || countedKind == 'incident') {
-      if (summary) {
-        // Legacy compressed roots cannot be recovered as individual IDs.
-        repeated += count;
-      } else {
-        final id =
-            (row['rootEventId'] ?? row['eventId'] ?? 'unknown-${roots.length}')
-                .toString();
-        countRootLevel = roots.add(id);
-        if (countRootLevel &&
-            (row['operationInferred'] == true ||
-                row['operationId'] is! String ||
-                (row['operationId'] as String).isEmpty)) {
-          unknownOperationRoots++;
-        }
-        if (countRootLevel && countedKind == 'incident') {
-          final attemptCount = (row['attempts'] as num?)?.toInt() ?? 1;
-          if (attemptCount > 1) repeated += attemptCount - 1;
-        }
-      }
-      if (countRootLevel) {
-        switch (row['level']) {
-          case 'warn':
-            warnings += count;
-          case 'error':
-            errors += count;
-          case 'fatal':
-            fatals += count;
-        }
-      }
-    }
-    if ({'error', 'incident', 'outcome', 'derived'}.contains(countedKind) ||
-        (countedKind == 'attempt' && row['outcome'] == 'failed')) {
-      final id = row['operationId'];
-      if (id is String && id.isNotEmpty) {
-        if (row['operationInferred'] == true) {
-          inferredOperations.add(id);
-        } else {
-          operations.add(id);
-        }
-      }
-    }
-  }
-  return {
-    'originalEventCount': original,
-    'rootErrorCount': roots.length,
-    'repeatedOccurrenceCount': repeated,
-    'affectedOperationCount': operations.length,
-    'inferredOperationCount': inferredOperations.length,
-    'warning': warnings,
-    'error': errors,
-    'fatal': fatals,
-    'unknownEventCount': unknown,
-    'allEventWarningCount': allWarnings,
-    'allEventErrorCount': allErrors,
-    'allEventFatalCount': allFatals,
-    'attemptCount': attempts,
-    'failedAttemptCount': failedAttempts,
-    'failedOperationCount': failedOperationIds.length,
-    'unknownOperationRootCount': unknownOperationRoots,
-    'operationSucceededCount': succeededOperations,
-    'operationFailedCount': failedOperations,
-    'operationSkippedCount': skippedOperations,
-    'reportDerivedRecoveryCount': reportRecoveries,
-  };
 }
 
-String renderDiagnosticReport(DiagnosticReportInput input) {
-  if (input.budget < 1024) throw ArgumentError('诊断导出上限至少需要 1 KiB');
-  final cutoff = input.now.subtract(const Duration(days: 3));
-  final persisted = input.records.where((row) {
-    final at = DateTime.tryParse(row['timestamp']?.toString() ?? '');
-    return at != null && !at.isBefore(cutoff);
-  }).toList()..sort(_compare);
-  final recoveries = _deriveRecoveries(persisted);
-  final records = _annotateBackgroundTerminals([...persisted, ...recoveries])
-    ..sort(_compare);
-  final stats = diagnosticReportStatistics([...persisted, ...recoveries]);
-  final groups = <String, Map<String, Object?>>{};
-  final categories = <String, int>{}, modules = <String, int>{};
-  final groupedRootIds = <String>{};
-  for (final row in records.where(
-    (r) => r['kind'] == 'error' || r['kind'] == 'incident',
-  )) {
-    final rootId = (row['rootEventId'] ?? row['eventId']).toString();
-    if (!groupedRootIds.add(rootId)) continue;
-    final key = (row['fingerprint'] ?? row['errorCategory'] ?? 'unknown')
-        .toString();
-    final group = groups.putIfAbsent(
-      key,
-      () => {
-        'fingerprint': key,
-        'category': row['errorCategory'] ?? 'UNKNOWN_ERROR',
-        'module': row['module'],
-        'stage': row['stage'],
-        'rootCount': 0,
-        'firstSeen': row['timestamp'],
-        'lastSeen': row['timestamp'],
-        'rootEventIds': <String>[],
-        'operationIds': <String>[],
-        'relatedEventIds': <String>[],
-        'recoveryEventIds': <String>[],
-        'attemptEventIds': <String>[],
-      },
-    );
-    group['rootCount'] = (group['rootCount'] as int) + 1;
-    group['lastSeen'] = row['timestamp'];
-    final rootIds = group['rootEventIds'] as List<String>;
-    if (rootIds.length < 12) rootIds.add(rootId);
-    final operationIds = group['operationIds'] as List<String>;
-    final operationId = row['operationId']?.toString();
-    if (operationId != null &&
-        operationIds.length < 12 &&
-        !operationIds.contains(operationId)) {
-      operationIds.add(operationId);
-    }
-    final category = (row['errorCategory'] ?? 'UNKNOWN_ERROR').toString();
-    categories[category] = (categories[category] ?? 0) + 1;
-    final module = (row['module'] ?? 'unknown').toString();
-    modules[module] = (modules[module] ?? 0) + 1;
-  }
-  for (final group in groups.values.take(20)) {
-    final rootIds = group['rootEventIds'] as List<String>;
-    for (final row in records) {
-      final recoveryRoot =
-          row['resolvesIncidentId'] ??
-          (row['fields'] as Map?)?['related_root_event_id'];
-      if (row['kind'] == 'recovery' && rootIds.contains(recoveryRoot)) {
-        final ids = group['recoveryEventIds'] as List<String>;
-        if (ids.length < 12) ids.add(row['eventId'].toString());
-      } else if (row['kind'] == 'attempt' &&
-          rootIds.contains(row['rootEventId'])) {
-        final ids = group['attemptEventIds'] as List<String>;
-        if (ids.length < 12) ids.add(row['eventId'].toString());
-      } else if ((row['kind'] == 'outcome' ||
-              row['kind'] == 'derived' ||
-              row['kind'] == 'retry_decision' ||
-              row['kind'] == 'operation_outcome') &&
-          (rootIds.contains(row['rootEventId']) ||
-              (group['operationIds'] as List<String>).contains(
-                row['operationId'],
-              ))) {
-        final ids = group['relatedEventIds'] as List<String>;
-        if (ids.length < 12) ids.add(row['eventId'].toString());
+class _Operation {
+  String? name;
+  bool _started = false;
+  String? _outcome;
+  final _branches = <String, String>{};
+
+  void accept(_Event event) {
+    final outcome = event.outcome;
+    if (event.kind == 'operation') {
+      name = event.name;
+      if (outcome == 'started') {
+        _started = true;
+      } else if (outcome != null) {
+        _outcome = outcome;
       }
     }
-  }
-  // Attribution is intentionally bounded independently of the raw evidence.
-  final attribution = groups.values.take(20).map(jsonEncode).join('\n');
-  final header =
-      'CQUT 完整诊断\n一、诊断摘要\n'
-      '导出时间: ${input.now.toIso8601String()}\n版本: ${input.version}\n设备: ${input.device}\n'
-      '会话: ${input.sessionId}\n保留期限: 3 天\n'
-      '覆盖时间: ${records.isEmpty ? '无记录' : '${records.first['timestamp']} 至 ${records.last['timestamp']}'}\n'
-      '错误汇总（根因等级）: warning=${stats['warning']} error=${stats['error']} fatal=${stats['fatal']}\n'
-      '${jsonEncode(stats)}\n当前会话队列丢弃: ${input.dropped} 写入失败: ${input.writeErrors}\n'
-      '保留记录中的队列丢弃合计: ${records.fold<int>(0, (n, row) => n + ((row['droppedCount'] as num?)?.toInt() ?? 0))}\n'
-      '分类频率（根因）: ${jsonEncode(categories)}\n模块频率（根因）: ${jsonEncode(modules)}\n'
-      '统计范围为当前保留原始记录，导出派生恢复单列 reportDerivedRecoveryCount。\n'
-      'failedOperationCount 为已知归属的失败操作去重数，unknownOperationRootCount 为归属未知根因事件数。\n'
-      'operationSucceededCount/operationFailedCount/operationSkippedCount 为业务终态事件数。\n'
-      'terminal_missing 仅表示保留记录中未见匹配终态。\n'
-      '二、错误分组与关联\n${attribution.isEmpty ? '暂无异常根因' : attribution}\n'
-      '三、原始数据（JSONL）\n'
-      'operationId 关联操作，rootEventId/causeEventId 关联异常根因，evidenceEventId 关联恢复证据，stackReferenceEventId 仅复用堆栈。\n';
-  const omission = '\n[截断] 体积达到上限，已优先保留最近完整异常记录。\n';
-  // For tiny caller budgets, keep the envelope and raw section usable.
-  var prefix = header;
-  if (_bytes(prefix) + _bytes(omission) >= input.budget) {
-    prefix =
-        'CQUT 完整诊断\n一、诊断摘要\n${jsonEncode(stats)}\n二、错误分组与关联\n[截断]\n三、原始数据（JSONL）\n';
-  }
-  final byId = {
-    for (final row in records)
-      if (row['eventId'] is String) row['eventId'] as String: row,
-  };
-  Map<String, Object?> annotated(Map<String, Object?> row) => {
-    ...row,
-    if (row['rootEventId'] != null && !byId.containsKey(row['rootEventId']))
-      'rootMissing': row['kind'] == 'attempt'
-          ? '重试尚未结束或根因未保留'
-          : '根因已超出运行日志保留范围',
-    if (row['stackReferenceEventId'] != null &&
-        !byId.containsKey(row['stackReferenceEventId']))
-      'stackReferenceMissing': '堆栈模板已超出运行日志保留范围',
-    if (row['causeEventId'] != null && !byId.containsKey(row['causeEventId']))
-      'causeMissing': '原因事件未保留或重试尚未结束',
-    if ((row['fields'] as Map?)?['related_root_event_id'] != null &&
-        !byId.containsKey((row['fields'] as Map?)?['related_root_event_id']))
-      'recoveryRootMissing': '恢复关联的根因已超出运行日志保留范围',
-  };
-  final selected = <Map<String, Object?>>[],
-      included = <Map<String, Object?>>{};
-  var used = _bytes(prefix) + _bytes(omission);
-  int priority(Map<String, Object?> row) {
-    if ({'incident', 'error'}.contains(row['kind'])) return 0;
-    if (row['rootEventId'] != null ||
-        row['causeEventId'] != null ||
-        row['kind'] == 'recovery') {
-      return 1;
+    if (event.branch && outcome != null) {
+      final branch =
+          event.stepId ??
+          switch (event.name) {
+            'widget.nativeSubmitted' ||
+            'widget.nativeFailed' => 'widget.native',
+            _ => event.name,
+          };
+      _branches[branch] = outcome;
     }
-    if (row['kind'] == 'operation' &&
-        row['outcome'] == 'started' &&
-        (row['fields'] as Map?)?['lifecycle'] == 'background_task') {
-      return 2;
-    }
-    if (row['kind'] == 'operation_outcome') return 2;
-    return 3;
   }
 
-  final candidates = records.reversed.toList()
-    ..sort((a, b) {
-      final order = priority(a).compareTo(priority(b));
-      return order != 0 ? order : _compare(b, a);
-    });
-  for (final row in candidates) {
-    if (included.contains(row)) continue;
-    final group = <Map<String, Object?>>[], visited = <Map<String, Object?>>{};
-    void add(Map<String, Object?> entry) {
-      if (included.contains(entry) || !visited.add(entry)) return;
-      for (final key in [
-        'rootEventId',
-        'causeEventId',
-        'stackReferenceEventId',
-        'resolvesIncidentId',
-        'firstAttemptEventId',
-        'lastAttemptEventId',
-        'evidenceEventId',
-        'startEventId',
-        'terminalEventId',
-      ]) {
-        final dependency = byId[entry[key]];
-        if (dependency != null && !identical(dependency, entry)) {
-          add(dependency);
-        }
-      }
-      final recoveryRoot =
-          byId[(entry['fields'] as Map?)?['related_root_event_id']];
-      if (recoveryRoot != null) add(recoveryRoot);
-      group.add(entry);
+  String get label {
+    final outcome = _outcome;
+    if (!_started || outcome == null) return '记录不完整';
+    if (outcome == 'succeeded' && _branches.containsValue('failed')) {
+      return '部分成功';
     }
-
-    add(row);
-    final size = group.fold<int>(
-      0,
-      (n, entry) => n + _bytes('${jsonEncode(annotated(entry))}\n'),
-    );
-    if (used + size > input.budget) continue;
-    used += size;
-    selected.addAll(group);
-    included.addAll(group);
+    if (outcome == 'succeeded' && _branches.containsValue('submitted')) {
+      return '成功，分支已提交，结果未确认';
+    }
+    return _outcomeLabel(outcome);
   }
-  selected.sort(_compare);
-  return '$prefix${selected.map((row) => '${jsonEncode(annotated(row))}\n').join()}'
-      '${selected.length < records.length ? omission : ''}';
 }
 
-// A success only closes failures for the same validated API endpoint.
-List<Map<String, Object?>> _deriveRecoveries(
-  List<Map<String, Object?>> records,
-) {
-  final resolved = <String>{};
-  for (final row in records.where((row) => row['kind'] == 'recovery')) {
-    final id =
-        row['resolvesIncidentId'] ??
-        (row['fields'] as Map?)?['related_root_event_id'] ??
-        row['rootEventId'];
-    if (id is String) resolved.add(id);
-  }
-  final pending = <String, List<Map<String, Object?>>>{};
-  final seenRoots = <String>{};
-  final derived = <Map<String, Object?>>[];
-  for (final row in records) {
-    final key = _requestKey(row);
-    if (key == null) continue;
-    final rootId = row['rootEventId'] ?? row['eventId'];
-    if ({'incident', 'error'}.contains(row['kind'])) {
-      if (rootId is String &&
-          rootId.isNotEmpty &&
-          !resolved.contains(rootId) &&
-          seenRoots.add(rootId)) {
-        pending.putIfAbsent(key, () => []).add(row);
-      }
-      continue;
-    }
-    if (row['kind'] != 'operation_outcome' ||
-        row['stage'] != 'service_response' ||
-        row['outcome'] != 'succeeded' ||
-        (row['fields'] as Map?)?['network_validated'] != true ||
-        row['eventId'] is! String) {
-      continue;
-    }
-    final successAt = DateTime.parse(row['timestamp'].toString());
-    final roots = pending[key];
-    if (roots == null) continue;
-    roots.removeWhere((root) {
-      if (!successAt.isAfter(DateTime.parse(root['timestamp'].toString()))) {
-        return false;
-      }
-      final id = (root['rootEventId'] ?? root['eventId']) as String;
-      final evidence = row['eventId'] as String;
-      derived.add({
-        'schema': root['schema'] ?? 5,
-        'timestamp': row['timestamp'],
-        'sessionId': row['sessionId'],
-        'eventId':
-            'report-recovery-${sha256.convert(utf8.encode(jsonEncode([id, evidence])))}',
-        'kind': 'recovery',
-        'level': 'info',
-        'module': root['module'],
-        'stage': 'service_response',
-        'message': '接口请求恢复',
-        'outcome': 'succeeded',
-        'derivedBy': 'report',
-        'recoveryScope': 'api_request',
-        'resolvesIncidentId': id,
-        'rootEventId': id,
-        'causeEventId': id,
-        'evidenceEventId': evidence,
-        if (root['operationId'] != null) 'operationId': root['operationId'],
-        'fields': {
-          ...((root['fields'] as Map?)?.cast<String, Object?>() ?? {}),
-          'related_root_event_id': id,
-          'recovery_scope': 'api_request',
-        },
-      });
-      resolved.add(id);
-      return true;
-    });
-  }
-  return derived;
+String _timelineLine(_Location location, Map<String, Object?> row) {
+  final event = location.event;
+  final fields = Map<String, Object?>.of(_fields(row))
+    ..remove('outcome')
+    ..remove('reason')
+    ..remove('stackTrace')
+    ..remove('branch');
+  return [
+    location.at.toIso8601String(),
+    '[${_sources[event.source] ?? event.source}/${_levels[event.level] ?? event.level}]',
+    if (event.operationId case final operation?) '操作 $operation',
+    '事件 ${event.id}',
+    _eventLabel(event.name),
+    if (event.outcome case final outcome?) _outcomeLabel(outcome),
+    if (event.reason case final reason?) _reasonLabel(reason),
+    if (row['durationMs'] case final num milliseconds) '$milliseconds ms',
+    if (event.stepId case final step?) '步骤 $step',
+    if (row['requestId'] case final String request) '请求 $request',
+    if (event.retryGroupId case final group?) '重试组 $group',
+    if (row['attempt'] case final num attempt) '第 $attempt 次尝试',
+    if (event.cause case final cause?) '关联事件 $cause',
+    if (fields.isNotEmpty) jsonEncode(fields),
+  ].join('  ');
 }
 
-String? _requestKey(Map<String, Object?> row) {
-  final fields = row['fields'] as Map?;
-  final service = fields?['service'];
-  final origin = fields?['origin'];
-  final route = fields?['route'];
-  final method = fields?['method'];
-  if (!{'CalendarApi', 'NoticeApi'}.contains(service) ||
-      origin is! String ||
-      route is! String ||
-      route.isEmpty ||
-      method is! String ||
-      method.isEmpty) {
-    return null;
-  }
-  final uri = Uri.tryParse(origin);
-  if (uri == null ||
-      !{'http', 'https'}.contains(uri.scheme) ||
-      uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty ||
-      (uri.path.isNotEmpty && uri.path != '/') ||
-      uri.hasQuery ||
-      uri.hasFragment) {
-    return null;
-  }
-  return jsonEncode([service, uri.origin, method.toUpperCase(), route]);
+String _eventLabel(String name) {
+  final label = _eventNames[name];
+  return label == null ? name : '$label（$name）';
 }
 
-List<Map<String, Object?>> _annotateBackgroundTerminals(
-  List<Map<String, Object?>> records,
-) {
-  final starts = <String, List<Map<String, Object?>>>{};
-  final matched = <Map<String, Object?>>{};
-  final startForTerminal = <Map<String, Object?>, Map<String, Object?>>{};
-  final terminalForStart = <Map<String, Object?>, Map<String, Object?>>{};
-  for (final row in records) {
-    if ((row['fields'] as Map?)?['lifecycle'] != 'background_task' ||
-        row['operationId'] is! String) {
-      continue;
-    }
-    final operation = row['operationId'] as String;
-    if (row['kind'] == 'operation' && row['outcome'] == 'started') {
-      starts.putIfAbsent(operation, () => []).add(row);
-    }
-  }
-  for (final row in records) {
-    if (row['kind'] != 'operation_outcome' ||
-        !{'succeeded', 'failed', 'skipped'}.contains(row['outcome']) ||
-        (row['fields'] as Map?)?['lifecycle'] != 'background_task') {
-      continue;
-    }
-    final lifecycle = (row['fields'] as Map?)?['lifecycle_id'];
-    final candidates = (starts[row['operationId']] ?? []).where((start) {
-      final startLifecycle = (start['fields'] as Map?)?['lifecycle_id'];
-      return !matched.contains(start) &&
-          !DateTime.parse(row['timestamp'].toString())
-              .isBefore(DateTime.parse(start['timestamp'].toString())) &&
-          (lifecycle != null
-              ? lifecycle == startLifecycle
-              : startLifecycle == null);
-    }).toList();
-    if (candidates.length != 1) continue;
-    matched.add(candidates.single);
-    startForTerminal[row] = candidates.single;
-    terminalForStart[candidates.single] = row;
-  }
-  return records.map((row) {
-    final start = startForTerminal[row];
-    if (start != null) return {...row, 'startEventId': start['eventId']};
-    final terminal = terminalForStart[row];
-    if (terminal != null) {
-      return {...row, 'terminalEventId': terminal['eventId']};
-    }
-    if (row['kind'] == 'operation' &&
-        row['outcome'] == 'started' &&
-        (row['fields'] as Map?)?['lifecycle'] == 'background_task' &&
-        !matched.contains(row)) {
-      return {
-        ...row,
-        'startEventId': row['eventId'],
-        'terminalStatus': 'terminal_missing',
-        'terminalEvidence': '保留记录中未见匹配终态',
-      };
-    }
-    return row;
-  }).toList();
+String _reasonLabel(String reason) {
+  final label = _reasons[reason];
+  return label == null ? '原因 $reason' : '$label（$reason）';
 }
 
-bool _isBusinessTerminal(Map<String, Object?> row) =>
-    row['kind'] == 'operation_outcome' &&
-    !{'service_response', 'retry_wait'}.contains(row['stage']) &&
-    {'succeeded', 'failed', 'skipped'}.contains(row['outcome']);
+String _outcomeLabel(String outcome) => _outcomes[outcome] ?? outcome;
 
-int _bytes(String value) => utf8.encode(value).length;
-int _compare(Map<String, Object?> a, Map<String, Object?> b) {
-  final order = DateTime.parse(a['timestamp'].toString())
-      .compareTo(DateTime.parse(b['timestamp'].toString()));
-  if (order != 0) return order;
-  if (a['sessionId'] != null &&
-      a['sessionId'] == b['sessionId'] &&
-      a['sequence'] is num &&
-      b['sequence'] is num) {
-    final sequenceOrder = (a['sequence'] as num).compareTo(
-      b['sequence'] as num,
-    );
-    if (sequenceOrder != 0) return sequenceOrder;
-  }
-  return (a['eventId'] ?? '').toString().compareTo(
-    (b['eventId'] ?? '').toString(),
-  );
-}
+const _eventNames = {
+  'app.startup': '启动应用',
+  'app.loggerInitialized': '初始化日志存储',
+  'app.firstFrame': '应用已绘制首帧',
+  'auth.signIn': '登录',
+  'auth.logout': '退出登录',
+  'auth.credentialSelected': '选择登录凭据来源',
+  'auth.sessionPersisted': '保存登录状态',
+  'auth.verified': '验证登录凭据',
+  'auth.pageApplied': '应用登录结果到页面',
+  'auth.recoverySendCode': '发送找回密码验证码',
+  'auth.recoveryVerifyCode': '校验找回密码验证码',
+  'auth.recoveryResetPassword': '重置密码',
+  'academic.grades': '查询成绩',
+  'academic.classrooms': '查询空闲教室',
+  'academic.preselection': '查询课程预选',
+  'academic.graduation': '查询学业情况',
+  'academic.graduationCourses': '查询学业课程明细',
+  'academic.session': '建立教务会话',
+  'calendar.refresh': '刷新校历',
+  'calendar.checkFreshness': '检查校历是否需要刷新',
+  'calendar.dataApplied': '应用校历数据',
+  'exam.refresh': '刷新考试安排',
+  'exam.dataApplied': '应用考试数据',
+  'notice.fetch': '查询调课通知',
+  'notice.availability': '检查调课通知连接',
+  'settings.queryService': '更新教务查询设置',
+  'settings.backupExport': '导出备份',
+  'settings.backupRestore': '恢复备份',
+  'settings.remindersEnabled': '开关课前提醒',
+  'settings.reminderTime': '调整课程提醒时间',
+  'settings.reminderTimeSaved': '保存课程提醒时间',
+  'settings.remindersRescheduled': '更新课程提醒计划',
+  'settings.courseMode': '设置上课期间勿扰与静音',
+  'settings.courseModeSaved': '保存上课模式',
+  'settings.courseModeApplied': '应用上课模式',
+  'settings.openPermission': '打开系统授权设置',
+  'settings.permissionRequested': '请求系统授权',
+  'schedule.refresh': '刷新课表',
+  'schedule.workerRun': '执行后台课表任务',
+  'schedule.workerStage': '执行后台课表更新步骤',
+  'schedule.foregroundSync': '同步前台课表',
+  'schedule.initialLoad': '首次加载课表',
+  'schedule.todayLoad': '加载今日课表',
+  'schedule.weekSelected': '切换课表周次',
+  'schedule.openWeek': '从消息打开课表',
+  'schedule.prefetch': '预加载课表',
+  'schedule.cacheRead': '读取课表缓存',
+  'schedule.networkLoad': '获取在线课表',
+  'schedule.networkJoined': '复用进行中的课表请求',
+  'schedule.widgetProjection': '准备桌面组件课表',
+  'schedule.checkNotices': '检查调课通知',
+  'schedule.pageUpdateRequested': '通知课表页面更新',
+  'schedule.dataCompared': '比较课表数据',
+  'schedule.pageApplied': '应用课表到页面',
+  'schedule.pageSkipped': '跳过页面更新',
+  'schedule.dataLoaded': '加载课表数据',
+  'schedule.dataSource': '选择课表数据来源',
+  'widget.update': '更新桌面组件',
+  'widget.bridge': '调用桌面组件桥接',
+  'widget.nativeSubmitted': '向系统提交组件更新',
+  'widget.nativeFailed': '组件更新失败',
+  'widget.snapshotRead': '读取组件快照',
+  'retry.decision': '判断是否重试',
+  'retry.attempt': '处理重试尝试结果',
+  'retry.wait': '等待重试',
+  'retry.recovered': '重试后成功',
+  'request.started': '发起网络请求',
+  'request.transport': '网络传输',
+  'request.validated': '校验业务响应',
+  'logger.dropped': '日志写入队列丢弃',
+};
+
+const _outcomes = {
+  'started': '开始',
+  'succeeded': '成功',
+  'failed': '失败',
+  'skipped': '跳过',
+  'cancelled': '已取消',
+  'submitted': '已提交，结果未确认',
+  'received': '已收到响应',
+  'noChange': '数据无变化',
+};
+
+const _reasons = {
+  'selection_changed': '选择已变更',
+  'page_disposed': '页面已关闭',
+  'no_change': '数据无变化',
+  'fresh_cache': '本地缓存仍有效',
+  'cache_hit': '命中本地缓存',
+  'query_disabled': '教务查询功能未开启',
+  'request_in_flight': '已有同类请求进行中',
+  'missing_credentials': '缺少账号凭据',
+  'request_cancelled': '请求已取消',
+  'selectionChanged': '用户已切换周次',
+  'noChange': '数据无变化',
+  'cacheHit': '命中缓存',
+  'missingCredentials': '缺少账号凭据',
+};
+
+const _sources = {
+  'foreground': 'Flutter 前台',
+  'background': 'Flutter 后台',
+  'flutter': 'Flutter',
+  'native': '原生',
+  'android': 'Android',
+  'ios': 'iOS',
+  'ios_widget': 'iOS 组件',
+};
+
+const _levels = {
+  'debug': '调试',
+  'info': '信息',
+  'warn': '警告',
+  'error': '错误',
+  'fatal': '严重',
+};

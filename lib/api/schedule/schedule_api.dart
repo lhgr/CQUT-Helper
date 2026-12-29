@@ -33,6 +33,11 @@ class ScheduleApi {
         .then((_) async {
           final prefs = await SharedPreferences.getInstance();
           if ((prefs.getString('account') ?? '').trim() != userId.trim()) {
+            AppLogger.I.step(
+              'schedule.sideEffects',
+              outcome: 'skipped',
+              reason: 'account_changed',
+            );
             return;
           }
           await action();
@@ -43,6 +48,7 @@ class ScheduleApi {
             'post-persistence schedule update failed',
             error: error,
             stackTrace: stackTrace,
+            fields: {'stage': 'schedule_side_effects', 'branch': true},
           );
         });
     _sideEffects = pending;
@@ -279,10 +285,26 @@ class ScheduleApi {
         lastFetchAtKey(userId, saveTerm, saveWeek),
         fetchedAt.millisecondsSinceEpoch,
       );
+      AppLogger.I.step(
+        'schedule.widgetProjection',
+        outcome: 'succeeded',
+        fields: {
+          'visible': updatesVisibleWidgetProjection.visible,
+          'changed': updatesVisibleWidgetProjection.changed,
+        },
+      );
       final completion = _queueSideEffects(userId, () async {
         try {
           if (updatesVisibleWidgetProjection.visible && notifyWidget) {
             await WidgetUpdater.updateTodayWidget(trigger: 'schedule_refresh');
+          } else {
+            AppLogger.I.step(
+              'schedule.widgetProjection',
+              outcome: 'skipped',
+              reason: notifyWidget
+                  ? 'week_not_pinned'
+                  : 'caller_controls_widget_update',
+            );
           }
         } finally {
           if (refreshReminders) await _rescheduleCourseRemindersSafely(userId);

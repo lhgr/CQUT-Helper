@@ -1,6 +1,6 @@
 import 'package:cqut_helper/manager/app_backup_service.dart';
 import 'package:cqut_helper/utils/document_file_service.dart';
-import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,8 +51,17 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
     return fallback;
   }
 
-  Future<void> _export() async {
-    if (_action != null) return;
+  Future<void> _export() => traceDiagnosticWork(
+    'settings.backupExport',
+    trigger: 'manual',
+    body: _exportBackup,
+  );
+
+  Future<void> _exportBackup(DiagnosticOperation operation) async {
+    if (_action != null) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return;
+    }
     setState(() {
       _action = _BackupAction.export;
       _exportStatus = null;
@@ -68,14 +77,10 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
         mimeType: 'application/json',
         content: content,
       );
+      if (uri == null) operation.finish('cancelled', reason: 'save_cancelled');
       _showStatus(_BackupAction.export, uri == null ? '已取消导出' : '备份已保存');
     } catch (error, stackTrace) {
-      AppLogger.I.logOperationFailure(
-        'BackupRestore',
-        'backup export failed',
-        error: error,
-        stackTrace: stackTrace,
-      );
+      operation.finish('failed', error: error, stackTrace: stackTrace);
       _showStatus(
         _BackupAction.export,
         _failureMessage(error, fallback: '备份未能导出，请稍后重试'),
@@ -85,8 +90,17 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
     }
   }
 
-  Future<void> _restore() async {
-    if (_action != null) return;
+  Future<void> _restore() => traceDiagnosticWork(
+    'settings.backupRestore',
+    trigger: 'manual',
+    body: _restoreBackup,
+  );
+
+  Future<void> _restoreBackup(DiagnosticOperation operation) async {
+    if (_action != null) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return;
+    }
     setState(() {
       _action = _BackupAction.restore;
       _restoreStatus = null;
@@ -94,11 +108,15 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
     try {
       final content = await DocumentFileService.openText();
       if (content == null) {
+        operation.finish('cancelled', reason: 'file_selection_cancelled');
         _showStatus(_BackupAction.restore, '已取消选择备份文件');
         return;
       }
       final preview = AppBackupService.preview(content);
-      if (!mounted) return;
+      if (!mounted) {
+        operation.finish('skipped', reason: 'page_disposed');
+        return;
+      }
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) {
@@ -131,21 +149,24 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
         },
       );
       if (confirmed != true) {
+        operation.finish('cancelled', reason: 'restore_cancelled');
         _showStatus(_BackupAction.restore, '已取消恢复');
         return;
       }
       final result = await AppBackupService.restore(content);
+      operation.finish(
+        'succeeded',
+        fields: {
+          'settings_count': result.preferenceCount,
+          'course_preferences_count': result.coursePreferenceCount,
+        },
+      );
       _showStatus(
         _BackupAction.restore,
         '已恢复 ${result.preferenceCount} 项设置、${result.coursePreferenceCount} 项课程偏好',
       );
     } catch (error, stackTrace) {
-      AppLogger.I.logOperationFailure(
-        'BackupRestore',
-        'backup restore failed',
-        error: error,
-        stackTrace: stackTrace,
-      );
+      operation.finish('failed', error: error, stackTrace: stackTrace);
       _showStatus(
         _BackupAction.restore,
         _failureMessage(error, fallback: '备份未能恢复，请稍后重试'),

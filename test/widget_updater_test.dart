@@ -46,8 +46,13 @@ void main() {
     WidgetUpdater.debugIsAndroidOverride = true;
     WidgetUpdater.debugDelay = (_) async {};
     var attempts = 0;
+    final ids = <Object?>{};
+    final stepIds = <Object?>{};
     WidgetUpdater.debugMethodInvoker = (method, arguments) async {
       attempts++;
+      ids.add(arguments['operationId']);
+      stepIds.add(arguments['stepId']);
+      expect(arguments['attempt'], attempts);
       expect(method, 'updateTodayWidget');
       expect(arguments['trigger'], 'schedule_refresh');
       if (attempts == 1) throw MissingPluginException();
@@ -58,6 +63,8 @@ void main() {
     );
 
     expect(attempts, 2);
+    expect(ids, hasLength(1));
+    expect(stepIds, hasLength(1));
     expect(result, WidgetUpdateResult.accepted);
   });
 
@@ -101,9 +108,9 @@ void main() {
       final failures = logger.recent
           .where(
             (event) =>
-                event.tag == 'WidgetUpdater' &&
+                event.tag == 'widget.bridge' &&
                 event.sequence > previousSequence &&
-                event.level.priority >= LogLevel.warn.priority,
+                event.level.index >= LogLevel.warn.index,
           )
           .toList();
       expect(operationIds, hasLength(1));
@@ -111,12 +118,16 @@ void main() {
         failures.map((event) => event.fields?['trace_id']).toSet(),
         operationIds,
       );
-      expect(failures.last.fields?['outcome'], 'failed');
+      expect(failures.map((event) => event.fields?['outcome']), [
+        'failed',
+        'failed',
+      ]);
       expect(
         logger.recent.any(
           (event) =>
               event.sequence > previousSequence &&
-              event.message == 'widget update completed',
+              event.tag == 'widget.bridge' &&
+              event.fields?['outcome'] == 'submitted',
         ),
         isFalse,
       );

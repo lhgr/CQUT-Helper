@@ -16,9 +16,31 @@ Map<String, Object?> diagnosticServiceIdentity({
 }) => {
   'service': service,
   'origin': uri.hasAuthority ? uri.origin : '',
-  'route': uri.path,
+  'route': _redactResetTicket(uri).path,
   'method': method.toUpperCase(),
 };
+
+const _passwordResetTicketRoutes = {'checkAuthCode', 'setNewPassword'};
+
+Uri _redactResetTicket(Uri uri) {
+  final segments = uri.pathSegments.toList();
+  final portal = segments.indexOf('forgetPassword');
+  if (portal >= 0 &&
+      segments.length > portal + 2 &&
+      _passwordResetTicketRoutes.contains(segments[portal + 1])) {
+    segments[portal + 2] = 'redacted';
+    return uri.replace(pathSegments: segments);
+  }
+  return uri;
+}
+
+String sanitizeUriForLogging(Uri uri) {
+  final clean = _redactResetTicket(uri)
+      .replace(userInfo: '', queryParameters: const <String, String>{})
+      .removeFragment()
+      .toString();
+  return clean.endsWith('?') ? clean.substring(0, clean.length - 1) : clean;
+}
 
 /// Inspect only an explicit error-code marker in the bounded 530 error page.
 /// The inspected text is never retained in diagnostics.
@@ -282,6 +304,13 @@ String safeDiagnosticErrorSummary(Object? error) {
 }
 
 String sanitizeDiagnosticText(String value) => value
+    .replaceAllMapped(
+      RegExp(
+        r'(forgetPassword/(?:checkAuthCode|setNewPassword)/)[^/?#\s"<>]+',
+        caseSensitive: false,
+      ),
+      (match) => '${match[1]}redacted',
+    )
     .replaceAll(
       RegExp(r'Bearer\s+[^\s,;]+', caseSensitive: false),
       'Bearer <redacted>',

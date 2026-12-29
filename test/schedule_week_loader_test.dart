@@ -373,7 +373,7 @@ void main() {
           expect(
             logger.recent
                 .where((event) => event.sequence > previous)
-                .any((event) => event.level.priority >= LogLevel.warn.priority),
+                .any((event) => event.level.index >= LogLevel.warn.index),
             isFalse,
           );
         },
@@ -405,7 +405,7 @@ void main() {
             .where((event) => event.sequence > previous)
             .toList();
         expect(
-          events.any((event) => event.level.priority >= LogLevel.warn.priority),
+          events.any((event) => event.level.index >= LogLevel.warn.index),
           isFalse,
         );
         expect(events.last.fields?['outcome'], 'cancelled');
@@ -440,11 +440,11 @@ void main() {
         final failure = logger.recent.singleWhere(
           (event) =>
               event.sequence > previous &&
-              event.fields?['stage'] == 'validate_schedule',
+              event.message == 'schedule week metadata is invalid',
         );
-        expect(failure.fields?['stage'], 'validate_schedule');
+        expect(failure.fields?['reason'], 'missing_week_metadata');
         expect(failure.fields?['trace_id'], isNotEmpty);
-        expect(failure.stackTrace.toString(), contains('_loadFromNetwork'));
+        expect(failure.fields?['stackTrace'], contains('_loadFromNetwork'));
       },
     );
 
@@ -468,11 +468,13 @@ void main() {
         await expectLater(loader.loadFromNetwork(), throwsA(same(error)));
         expect(api.networkCalls, 0);
         final failure = logger.recent.singleWhere(
-          (event) => event.sequence > previous && event.level == LogLevel.error,
+          (event) =>
+              event.sequence > previous &&
+              event.tag == 'schedule.networkLoad' &&
+              event.level == LogLevel.error,
         );
-        expect(failure.fields?['stage'], 'load_week');
         expect(
-          failure.stackTrace.toString(),
+          failure.fields?['stackTrace'],
           contains('readEncryptedPassword'),
         );
         expect(failure.fields?['trace_id'], isNotEmpty);

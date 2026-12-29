@@ -32,7 +32,7 @@ class _Repository extends ExamRepository {
   }
 
   @override
-  Future<ExamSnapshot?> refresh({bool force = false}) async {
+  Future<ExamSnapshot?> refresh({bool force = false, String? trigger}) async {
     refreshCalls++;
     return pending == null ? data : await pending!.future;
   }

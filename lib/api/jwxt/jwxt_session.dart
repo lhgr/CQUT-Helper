@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
@@ -31,6 +32,7 @@ class JwxtSession {
     if (!_dio.interceptors.any((interceptor) => interceptor is CookieManager)) {
       _dio.interceptors.add(CookieManager(this.cookieJar));
     }
+    AppLogger.I.attachToDio(_dio, tag: 'JwxtSession');
   }
 
   static const String casLoginPage =

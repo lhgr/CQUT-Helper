@@ -140,6 +140,7 @@ Y/akVmYNtghKZzz6jwIDAQAB
         'AuthApi',
         'login rejected',
         error: error,
+        stackTrace: StackTrace.current,
         fields: {
           'action': 'login',
           'error_category': 'AUTH_FAILED',

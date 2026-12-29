@@ -1,87 +1,108 @@
 package com.dawndrizzle.wing.cqut.widgetbridge
 
 import java.io.File
-import java.io.FileOutputStream
+import java.util.UUID
 import java.time.Instant
-import java.time.ZoneOffset
 
-/** Fixed slots, including the active file. All callers share one serialized writer. */
+/** One serialized, device-wide sequence of UTF-8 JSONL segments. */
 class DiagnosticFileStore(private val directory: File, private val clock: () -> Long = System::currentTimeMillis) {
   companion object {
     const val FILE_BYTES = 256 * 1024
     const val EVENT_BYTES = 16 * 1024
-    const val RETENTION_MILLIS = 3L * 24 * 60 * 60 * 1000
-    val capacities = mapOf("foreground" to 4, "background" to 2, "native" to 2)
-    private val timestampPattern = Regex("\"timestamp\"\\s*:\\s*\"([^\"]+)\"")
+    const val TOTAL_BYTES = 20L * 1024 * 1024
+    const val RETENTION_MILLIS = 7L * 24 * 60 * 60 * 1000
+    private val segment = Regex("segment-(\\d{20})\\.jsonl")
+    private val legacy = Regex("(foreground|background|native)-[0-3]\\.jsonl")
+    private val timePattern = Regex("\"(?:ts|timestamp)\"\\s*:\\s*\"([^\"]+)\"")
     fun timestamp(line: String): Long? = try {
-      timestampPattern.find(line)?.groupValues?.get(1)?.let { Instant.parse(it).toEpochMilli() }
-    } catch (_: Exception) { null }
-  }
-
-  @Synchronized
-  fun write(source: String, line: String): Boolean {
-    val count = capacities[source] ?: return false
-    val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
-    if (bytes.size > EVENT_BYTES || line.contains('\n') || timestamp(line) == null) return false
-    val now = clock()
-    if (timestamp(line)!! < now - RETENTION_MILLIS) return false
-    directory.mkdirs()
-    prune()
-    val current = slot(source, 0)
-    val dayChanged = current.exists() && day(current.lastModified()) != day(now)
-    if (current.length() > 0 && (current.length() + bytes.size > FILE_BYTES || dayChanged)) {
-      for (index in count - 1 downTo 1) {
-        val previous = slot(source, index - 1)
-        val destination = slot(source, index)
-        if (destination.exists() && !destination.delete()) throw java.io.IOException("Cannot release diagnostic slot")
-        if (previous.exists() && !previous.renameTo(destination)) throw java.io.IOException("Cannot rotate diagnostic slot")
-      }
-    }
-    FileOutputStream(current, true).use { it.write(bytes) }
-    current.setLastModified(now)
-    return true
-  }
-
-  @Synchronized
-  fun snapshotLines(): List<String> {
-    prune()
-    val cutoff = clock() - RETENTION_MILLIS
-    return files().flatMap { file -> file.useLines { lines ->
-      lines.filter { (timestamp(it) ?: Long.MIN_VALUE) >= cutoff }.toList()
-    } }.sortedBy { timestamp(it) }
-  }
-
-  @Synchronized
-  fun stats(): Map<String, Any> = mapOf("bytes" to files().sumOf { it.length() }, "files" to files().size, "path" to directory.absolutePath)
-
-  @Synchronized
-  fun clear(): Int = files().count { it.delete() }
-
-  @Synchronized
-  fun prune(): Int {
-    val cutoff = clock() - RETENTION_MILLIS
-    var deleted = 0
-    for (file in files()) {
-      val modified = file.lastModified()
-      if (modified < cutoff) {
-        if (file.delete()) deleted++
-      } else if (modified - 24 * 60 * 60 * 1000L < cutoff) {
-        val existing = file.readLines()
-        val kept = existing.filter { (timestamp(it) ?: Long.MIN_VALUE) >= cutoff }
-        if (kept.size != existing.size) {
-          if (kept.isEmpty()) { if (file.delete()) deleted++ }
-          else { file.writeText(kept.joinToString("\n", postfix = "\n")); file.setLastModified(modified) }
+      val match = timePattern.find(line)
+      match?.groupValues?.get(1)?.let { value ->
+        try { Instant.parse(value).toEpochMilli() } catch (_: Exception) {
+          java.time.LocalDateTime.parse(value).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         }
       }
+    } catch (_: Exception) { null }
+  }
+  private fun files(): List<File> = directory.listFiles()?.filter { it.isFile && segment.matches(it.name) }?.sortedBy { it.name } ?: emptyList()
+  private var nextPrune = Long.MIN_VALUE
+  private val earliest = mutableMapOf<File, Long>()
+  @Synchronized fun write(source: String, line: String): Boolean = writeBatch(source, listOf(line))
+  @Synchronized fun writeBatch(source: String, lines: List<String>): Boolean {
+    if (source !in setOf("foreground", "background", "native")) return false
+    val now = clock()
+    val valid = lines.filter { val size = it.toByteArray(Charsets.UTF_8).size + 1; size <= EVENT_BYTES && !it.contains('\n') && (timestamp(it) ?: Long.MIN_VALUE) >= now - RETENTION_MILLIS }
+    if (valid.size != lines.size) return false
+    directory.mkdirs()
+    if (now >= nextPrune) prune()
+    val segments = files().toMutableList()
+    var total = segments.sumOf { it.length() }
+    var current = segments.lastOrNull()
+    var size = current?.length() ?: 0L
+    var lastId = current?.name?.let { segment.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L
+    val buffer = java.io.ByteArrayOutputStream()
+    fun drain() {
+      if (buffer.size() > 0) { current!!.appendBytes(buffer.toByteArray()); buffer.reset() }
     }
+    for (line in valid) {
+      val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
+      if (current == null || size + bytes.size > FILE_BYTES) {
+        drain()
+        lastId = maxOf(now * 1000, lastId + 1)
+        current = File(directory, "segment-${lastId.toString().padStart(20, '0')}.jsonl")
+        segments.add(current)
+        size = 0
+      }
+      while (total + bytes.size > TOTAL_BYTES && segments.isNotEmpty() && segments.first() != current) {
+        val old = segments.removeAt(0)
+        val oldSize = old.length()
+        if (old.delete()) total -= oldSize
+      }
+      buffer.write(bytes)
+      val at = timestamp(line)!!
+      earliest[current] = minOf(earliest[current] ?: Long.MAX_VALUE, at)
+      size += bytes.size
+      total += bytes.size
+    }
+    drain()
+    return true
+  }
+  @Synchronized fun snapshotFiles(): File {
+    prune()
+    val target = File(directory.parentFile, "diagnostic-snapshots/${UUID.randomUUID()}")
+    check(target.mkdirs()) { "Cannot create diagnostic snapshot" }
+    try { for (file in files()) file.copyTo(File(target, file.name)); return target }
+    catch (error: Exception) { target.deleteRecursively(); throw error }
+  }
+  @Synchronized fun snapshotLines(): List<String> {
+    prune()
+    return files().flatMap { it.readLines() }
+  }
+  @Synchronized fun stats(): Map<String, Any> = mapOf("bytes" to files().sumOf { it.length() }, "files" to files().size, "path" to directory.absolutePath)
+  private fun legacyFiles(): List<File> = directory.listFiles()?.filter { it.isFile && legacy.matches(it.name) } ?: emptyList()
+  @Synchronized fun clear(): Int = (files() + legacyFiles()).count { it.delete() }
+  @Synchronized fun prune(): Int {
+    val now = clock()
+    val cutoff = now - RETENTION_MILLIS
+    var deleted = 0
+    val snapshots = File(directory.parentFile, "diagnostic-snapshots")
+    snapshots.listFiles()?.filter { it.isDirectory && it.lastModified() < now - 24 * 60 * 60 * 1000L }
+      ?.forEach { it.deleteRecursively() }
+    for (file in legacyFiles()) if (file.lastModified() < cutoff && file.delete()) deleted++
+    for (file in files()) {
+      if ((earliest[file] ?: Long.MIN_VALUE) >= cutoff) continue
+      val lines = file.readLines()
+      val kept = lines.filter { (timestamp(it) ?: Long.MIN_VALUE) >= cutoff }
+      earliest[file] = kept.minOfOrNull { timestamp(it)!! } ?: Long.MIN_VALUE
+      if (kept.size == lines.size) continue
+      if (kept.isEmpty()) { if (file.delete()) deleted++ }
+      else file.writeText(kept.joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+    }
+    var total = files().sumOf { it.length() }
+    for (file in files()) { if (total <= TOTAL_BYTES) break; val size = file.length(); if (file.delete()) { total -= size; deleted++ } }
+    nextPrune = now + 60_000
     return deleted
   }
-
-  private fun files(): List<File> = directory.listFiles()?.filter { it.isFile && Regex("(foreground|background|native)-[0-3]\\.jsonl").matches(it.name) } ?: emptyList()
-  private fun slot(source: String, index: Int) = File(directory, "$source-$index.jsonl")
-  private fun day(time: Long) = Instant.ofEpochMilli(time).atOffset(ZoneOffset.UTC).toLocalDate()
 }
-
 /** Small JSON encoder independent of Android's mockable org.json classes. */
 object DiagnosticJson {
   private val privateKey = Regex("(?i)^(password|passwd|token|authorization|cookie|secret|access_?token|refresh_?token|set-cookie)$")
@@ -132,10 +153,10 @@ object DiagnosticJson {
   fun bounded(event: Map<String, Any?>): String {
     val result = LinkedHashMap<String, Any?>()
     event.forEach { (key, value) -> result[key] = sanitized(value) }
-    result["stackTrace"] = truncate(redact(event["stackTrace"]?.toString().orEmpty()), 8 * 1024)
-    result["message"] = truncate(redact(event["message"]?.toString().orEmpty()), 2048)
+    if (event["stackTrace"] != null) result["stackTrace"] = truncate(redact(event["stackTrace"].toString()), 8 * 1024)
+    if (event["message"] != null) result["message"] = truncate(redact(event["message"].toString()), 2048)
     for (key in listOf("module", "stage", "errorType", "outcome", "sessionId", "operationId", "version")) {
-      result[key] = truncate(redact(event[key]?.toString().orEmpty()), 256)
+      if (event[key] != null) result[key] = truncate(redact(event[key].toString()), 256)
     }
     var line = encode(result)
     val context = (result["context"] as? List<*>)?.toMutableList()

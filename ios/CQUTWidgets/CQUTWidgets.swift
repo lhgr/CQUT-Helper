@@ -37,11 +37,15 @@ enum ScheduleTimeline {
     let snapshot: WidgetSnapshot?
     let error: String?
     do {
-      snapshot = try WidgetSnapshotStore.load()
-      error = nil
+      let (loaded, failure, operation, step, attempt) = try WidgetSnapshotStore.loadWithDiagnostics()
+      snapshot = loaded
+      error = failure.map { ($0 as? SnapshotError)?.localizedDescription ?? "课表数据无法读取，请打开应用同步" }
+      ClientDiagnostics.shared.step("widget.snapshotRead", outcome: failure == nil ? "succeeded" : "failed",
+        operationId: operation, stepId: step, attempt: attempt, reason: failure == nil ? nil : "snapshot_read_failed")
     } catch let failure {
       snapshot = nil
       error = (failure as? SnapshotError)?.localizedDescription ?? "课表数据无法读取，请打开应用同步"
+      ClientDiagnostics.shared.step("widget.snapshotRead", outcome: "failed", operationId: nil, reason: "snapshot_read_failed")
     }
     return makeEntry(date: date, snapshot: snapshot, error: error, options: options, style: style)
   }

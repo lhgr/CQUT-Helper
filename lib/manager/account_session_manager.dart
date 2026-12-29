@@ -19,7 +19,13 @@ class AccountSessionManager {
   final CredentialStore _credentialStore;
   final AuthApi _authApi;
 
-  Future<void> logout() async {
+  Future<void> logout() => AppLogger.I.operation(
+    'auth.logout',
+    trigger: 'manual',
+    body: (_) => _logout(),
+  );
+
+  Future<void> _logout() async {
     final prefs = await SharedPreferences.getInstance();
     final userId = (prefs.getString('account') ?? '').trim();
     Object? firstError;
@@ -30,14 +36,14 @@ class AccountSessionManager {
     ) async {
       try {
         await action();
+        AppLogger.I.step('auth.logout.$step', outcome: 'succeeded');
       } catch (error, stackTrace) {
         firstError ??= error;
-        AppLogger.I.warn(
-          'AccountSession',
-          'logout cleanup step failed',
+        AppLogger.I.step(
+          'auth.logout.$step',
+          outcome: 'failed',
           error: error,
           stackTrace: stackTrace,
-          fields: {'step': step},
         );
       }
     }
@@ -74,6 +80,12 @@ class AccountSessionManager {
       await runCleanupStep('clear_schedule_customizations', () async {
         await ScheduleCustomizationManager.instance.clearUserData(userId);
       });
+    } else {
+      AppLogger.I.step(
+        'auth.logout.accountCleanup',
+        outcome: 'skipped',
+        reason: 'no_account',
+      );
     }
     CourseColorAssignmentManager.instance.resetInMemoryCache();
     await runCleanupStep('cancel_notifications', LocalNotifications.cancelAll);
@@ -82,13 +94,10 @@ class AccountSessionManager {
       () => WidgetUpdater.updateTodayWidget(trigger: 'logout'),
     );
 
-    AppLogger.I.info(
-      'AccountSession',
-      'logout cleanup completed',
-      fields: {'hadAccount': userId.isNotEmpty, 'complete': firstError == null},
-    );
-    if (firstError != null) {
-      throw StateError('logout cleanup incomplete');
+    if (firstError case final cause?) {
+      final error = StateError('logout cleanup incomplete');
+      AppLogger.I.linkFailure(error, cause);
+      throw error;
     }
   }
 }

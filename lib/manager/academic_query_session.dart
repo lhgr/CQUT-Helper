@@ -1,5 +1,7 @@
 import 'package:cqut_helper/api/jwxt/jwxt_session.dart';
 import 'package:cqut_helper/manager/credential_store.dart';
+import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 typedef AcademicQueryCallback<T> = Future<T> Function(JwxtSession session);
@@ -38,7 +40,10 @@ class AcademicQuerySession {
   String? _password;
   bool _closed = false;
 
-  Future<T> run<T>(AcademicQueryCallback<T> query) {
+  Future<T> run<T>(AcademicQueryCallback<T> query, {String name = 'query'}) =>
+      runDiagnosticOperation('academic', name, () => _runOrdered(query));
+
+  Future<T> _runOrdered<T>(AcademicQueryCallback<T> query) {
     if (!_reuseSession) return _run(query);
     // Keep retained-session authentication and renewal ordered.
     final result = _pending.then((_) => _run(query));
@@ -60,10 +65,22 @@ class AcademicQuerySession {
       _forgetSession();
       throw const AcademicQueryAccountChangedException();
     }
-    if (account.isEmpty) throw const AcademicQueryAuthenticationException();
+    if (account.isEmpty) {
+      AppLogger.I.step(
+        'academic.credentials',
+        outcome: 'skipped',
+        reason: 'no_account',
+      );
+      throw const AcademicQueryAuthenticationException();
+    }
     final password = await _credentials.readEncryptedPassword();
     if (password == null || password.trim().isEmpty) {
       _forgetSession();
+      AppLogger.I.step(
+        'academic.credentials',
+        outcome: 'skipped',
+        reason: 'missing_credentials',
+      );
       throw const AcademicQueryAuthenticationException();
     }
     await _ensureAccountUnchanged(prefs, account);
@@ -84,6 +101,17 @@ class AcademicQuerySession {
         if (!authenticated) {
           await session.login(account, password);
           authenticated = true;
+          AppLogger.I.step(
+            'academic.session',
+            outcome: 'succeeded',
+            fields: {'source': 'network', 'renewed': retried},
+          );
+        } else {
+          AppLogger.I.step(
+            'academic.session',
+            outcome: 'succeeded',
+            fields: {'source': 'retained'},
+          );
         }
         await _ensureAccountUnchanged(prefs, account);
         _ensureOpen();
@@ -96,6 +124,11 @@ class AcademicQuerySession {
         if (!_reuseSession || !authenticated || retried) {
           throw const AcademicQueryAuthenticationException();
         }
+        AppLogger.I.step(
+          'academic.sessionRetry',
+          outcome: 'started',
+          reason: 'session_expired',
+        );
         await _ensureAccountUnchanged(prefs, account);
       } catch (_) {
         if (!authenticated) _forgetSession();
@@ -129,5 +162,7 @@ class AcademicQuerySession {
 }
 
 /// Runs a query with one authenticated school session for the current account.
-Future<T> runAcademicQuery<T>(AcademicQueryCallback<T> query) =>
-    AcademicQuerySession().run(query);
+Future<T> runAcademicQuery<T>(
+  AcademicQueryCallback<T> query, {
+  String name = 'query',
+}) => AcademicQuerySession().run(query, name: name);

@@ -28,6 +28,7 @@ void main() {
       'background',
     );
     await logger.init(
+      source: 'background',
       enableConsole: false,
       storage: storage,
       exportDirectory: Directory('${temporary.path}/exports'),
@@ -38,6 +39,9 @@ void main() {
     await logger.dispose();
     await temporary.delete(recursive: true);
   });
+
+  bool isFinish(Map<String, Object?> row) =>
+      row['kind'] == 'operation' && row['outcome'] != 'started';
 
   test('前台执行不覆盖后台最近执行和成功记录', () async {
     await recordScheduleUpdateWorkerState(
@@ -94,11 +98,10 @@ void main() {
       isTrue,
     );
     final rows = await storage.snapshot();
-    final outcome = rows.singleWhere(
-      (row) => row['kind'] == 'operation_outcome',
+    final outcome = rows.singleWhere(isFinish);
+    final start = rows.singleWhere(
+      (row) => row['kind'] == 'operation' && row['outcome'] == 'started',
     );
-    expect(rows, hasLength(2));
-    final start = rows.singleWhere((row) => row['kind'] == 'operation');
     expect(start['outcome'], 'started');
     expect((start['fields'] as Map)['lifecycle'], 'background_task');
     expect(
@@ -108,7 +111,7 @@ void main() {
     expect(outcome['outcome'], 'skipped');
     expect(outcome['reason'], 'skip_unknown_task');
     expect(outcome['errorCategory'], isNull);
-    expect((outcome['fields'] as Map)['duration_ms'], isNonNegative);
+    expect(outcome['durationMs'], isNonNegative);
   });
 
   test('disabled polling still records that it ran and skipped', () async {
@@ -121,9 +124,7 @@ void main() {
     );
     final rows = await storage.snapshot();
     expect(rows, hasLength(2));
-    final outcome = rows.singleWhere(
-      (row) => row['kind'] == 'operation_outcome',
-    );
+    final outcome = rows.singleWhere(isFinish);
     expect(outcome['outcome'], 'skipped');
     expect(outcome['reason'], 'skip_disabled');
     expect((outcome['fields'] as Map)['network_outcome'], 'not_attempted');
@@ -141,9 +142,7 @@ void main() {
       isNull,
     );
     final rows = await storage.snapshot();
-    final outcome = rows.singleWhere(
-      (row) => row['kind'] == 'operation_outcome',
-    );
+    final outcome = rows.singleWhere(isFinish);
     expect(outcome['reason'], 'skip_stale_account');
   });
 
@@ -157,16 +156,12 @@ void main() {
         throwsFormatException,
       );
       final rows = await storage.snapshot();
-      final failure = rows.singleWhere((row) => row['kind'] == 'incident');
-      final outcome = rows.singleWhere(
-        (row) => row['kind'] == 'operation_outcome',
-      );
-      expect(failure['errorType'], 'FormatException');
+      final outcome = rows.singleWhere(isFinish);
+      expect((outcome['fields'] as Map)['errorType'], 'FormatException');
       expect(outcome['outcome'], 'failed');
       expect(outcome['reason'], 'unhandled_failure');
-      expect(outcome['operationId'], failure['operationId']);
-      expect(outcome['errorType'], isNull);
-      expect(outcome['causeEventId'], failure['eventId']);
+      expect(outcome['operationId'], isNotEmpty);
+      expect(outcome['causeEventId'], isNull);
       final state = await loadScheduleUpdateWorkerStoredState();
       expect(state.lastState, isNull);
       expect((outcome['fields'] as Map)['stage_durations_ms'], isNotEmpty);
@@ -183,10 +178,12 @@ void main() {
         });
       }
       final rows = await storage.snapshot();
-      final starts = rows.where((row) => row['kind'] == 'operation').toList();
-      final outcomes = rows
-          .where((row) => row['kind'] == 'operation_outcome')
+      final starts = rows
+          .where(
+            (row) => row['kind'] == 'operation' && row['outcome'] == 'started',
+          )
           .toList();
+      final outcomes = rows.where(isFinish).toList();
       expect(starts, hasLength(2));
       expect(outcomes, hasLength(2));
       final ids = starts
@@ -218,7 +215,7 @@ void main() {
       final lifecycleOutcomes = rows
           .where(
             (row) =>
-                row['kind'] == 'operation_outcome' &&
+                isFinish(row) &&
                 (row['fields'] as Map?)?['lifecycle'] == 'background_task',
           )
           .toList();
@@ -229,13 +226,12 @@ void main() {
       expect(main['causeEventId'], isNull);
       expect((main['fields'] as Map)['follow_up_outcome'], 'failed');
       final followUp = rows.singleWhere(
-        (row) =>
-            row['kind'] == 'operation_outcome' &&
-            row['stage'] == 'schedule_follow_up',
+        (row) => row['name'] == 'ScheduleUpdateWorker.schedule_follow_up',
       );
-      final cause = rows.singleWhere((row) => row['kind'] == 'incident');
       expect(followUp['outcome'], 'failed');
-      expect(followUp['causeEventId'], cause['eventId']);
+      expect(followUp['causeEventId'], isNull);
+      expect(followUp['operationId'], main['operationId']);
+      expect((followUp['fields'] as Map)['branch'], isTrue);
       final state = await loadScheduleUpdateWorkerStoredState();
       expect(state.lastState, isNull);
     },

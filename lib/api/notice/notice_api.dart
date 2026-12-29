@@ -240,9 +240,26 @@ class NoticeApi {
     required String username,
     required String encryptedPassword,
     required String yearTerm,
+  }) => AppLogger.I.operation(
+    'notice.availability',
+    trigger: 'manual_check',
+    body: (operation) => _testAvailability(
+      operation,
+      username: username,
+      encryptedPassword: encryptedPassword,
+      yearTerm: yearTerm,
+    ),
+  );
+
+  Future<NoticeApiAvailabilityResult> _testAvailability(
+    DiagnosticOperation operation, {
+    required String username,
+    required String encryptedPassword,
+    required String yearTerm,
   }) async {
     final stopwatch = Stopwatch()..start();
     if (!await _canQuery()) {
+      operation.finish('skipped', reason: 'query_disabled');
       return NoticeApiAvailabilityResult(
         success: false,
         elapsedMs: stopwatch.elapsedMilliseconds,
@@ -250,6 +267,7 @@ class NoticeApi {
       );
     }
     if (username.trim().isEmpty || encryptedPassword.trim().isEmpty) {
+      operation.finish('skipped', reason: 'missing_credentials');
       return NoticeApiAvailabilityResult(
         success: false,
         elapsedMs: stopwatch.elapsedMilliseconds,
@@ -269,7 +287,8 @@ class NoticeApi {
         message: '查询成功，已获取当前学期调课信息（${result.notices.length} 条）',
         noticeCount: result.notices.length,
       );
-    } catch (error) {
+    } catch (error, stackTrace) {
+      operation.finish('failed', error: error, stackTrace: stackTrace);
       stopwatch.stop();
       return NoticeApiAvailabilityResult(
         success: false,
@@ -291,25 +310,66 @@ class NoticeApi {
     required String username,
     required String encryptedPassword,
     required String yearTerm,
-  }) async {
-    if (!await _canQuery()) {
-      throw NoticeApiForbiddenException('调课通知增强未开启，禁止查询教务系统');
+  }) {
+    final logger = AppLogger.I;
+    Future<ScheduleNoticePollData> fetch(DiagnosticOperation? operation) async {
+      if (!await _canQuery()) {
+        logger.step(
+          'notice.query',
+          outcome: 'skipped',
+          reason: 'query_disabled',
+        );
+        operation?.finish('skipped', reason: 'query_disabled');
+        throw NoticeApiForbiddenException('调课通知增强未开启，禁止查询教务系统');
+      }
+      final elapsed = Stopwatch()..start();
+      final normalizedYearTerm = yearTerm.trim();
+      _termStart(normalizedYearTerm);
+      final session = _sessionFactory();
+      try {
+        AppLogger.I.attachToDio(session.dio, tag: _tag);
+        await session.login(username, encryptedPassword);
+        final notices = await _buildNotices(session, normalizedYearTerm);
+        logger.step(
+          'notice.query',
+          outcome: 'succeeded',
+          durationMs: elapsed.elapsedMilliseconds,
+          fields: {
+            'count': notices.length,
+            'term': normalizedYearTerm,
+            'data_source': 'network',
+          },
+        );
+        return ScheduleNoticePollData(
+          env: 'prod',
+          yearTerm: normalizedYearTerm,
+          generatedAt: DateTime.now().toString().substring(0, 19),
+          notices: notices,
+        );
+      } catch (error, stackTrace) {
+        logger.step(
+          'notice.query',
+          outcome:
+              error is DioException && error.type == DioExceptionType.cancel
+              ? 'cancelled'
+              : 'failed',
+          durationMs: elapsed.elapsedMilliseconds,
+          error: error is DioException && error.type == DioExceptionType.cancel
+              ? null
+              : error,
+          stackTrace: stackTrace,
+        );
+        rethrow;
+      } finally {
+        session.close();
+      }
     }
-    final normalizedYearTerm = yearTerm.trim();
-    _termStart(normalizedYearTerm);
-    final session = _sessionFactory();
-    try {
-      AppLogger.I.attachToDio(session.dio, tag: _tag);
-      await session.login(username, encryptedPassword);
-      final notices = await _buildNotices(session, normalizedYearTerm);
-      return ScheduleNoticePollData(
-        env: 'prod',
-        yearTerm: normalizedYearTerm,
-        generatedAt: DateTime.now().toString().substring(0, 19),
-        notices: notices,
-      );
-    } finally {
-      session.close();
-    }
+
+    if (logger.currentTraceId != null) return fetch(null);
+    return logger.operation(
+      'notice.fetch',
+      trigger: 'direct_call',
+      body: fetch,
+    );
   }
 }

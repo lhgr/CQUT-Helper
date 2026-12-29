@@ -266,6 +266,16 @@ enum WidgetSnapshotStore {
     guard FileManager.default.fileExists(atPath: file.path) else { throw SnapshotError.missingSnapshot }
     return try WidgetSnapshot.decode(Data(contentsOf: file))
   }
+  static func loadWithDiagnostics() throws -> (WidgetSnapshot?, Error?, String?, String?, Int?) {
+    let file = try container().appendingPathComponent("widget_snapshot.json")
+    let data = try Data(contentsOf: file)
+    let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    let operation = json?["diagnosticOperationId"] as? String
+    let step = json?["diagnosticStepId"] as? String
+    let attempt = json?["diagnosticAttempt"] as? Int
+    do { return (try WidgetSnapshot.decode(data), nil, operation, step, attempt) }
+    catch { return (nil, error, operation, step, attempt) }
+  }
   static func write(_ json: String) throws {
     let data = Data(json.utf8)
     _ = try WidgetSnapshot.decode(data)

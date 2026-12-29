@@ -5,8 +5,6 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /** One process-wide writer for UI engines, background engines and native widgets. */
 object CqutDiagnostics {
@@ -14,9 +12,10 @@ object CqutDiagnostics {
   private var exportStore: DiagnosticExportStore? = null
   private var installedHandler = false
   private val policy = NativeDiagnosticPolicy({ event -> persist("native", event) })
-  private val timer = Executors.newSingleThreadScheduledExecutor { action -> Thread(action, "cqut-diagnostic-summary").apply { isDaemon = true } }
-
-  init { timer.scheduleAtFixedRate({ try { policy.flushExpired() } catch (_: Exception) {} }, 1, 1, TimeUnit.SECONDS) }
+  fun step(name: String, outcome: String, operationId: String? = policy.currentOperationId(), reason: String? = null) =
+    policy.step(name, outcome, operationId, reason)
+  fun <T> withWidgetStep(stepId: String?, attempt: Int?, action: () -> T): T = policy.withWidgetStep(stepId, attempt, action)
+  fun currentWidgetStep(): Pair<String?, Int?> = policy.currentWidgetStep()
 
   @Synchronized
   fun initialize(context: Context) {
@@ -36,7 +35,7 @@ object CqutDiagnostics {
     @Suppress("DEPRECATION")
     policy.version = try { app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "unknown" } catch (_: Exception) { "unknown" }
     store?.prune()
-    try { exportStore?.prune() } catch (error: Exception) { Log.e("CqutDiagnostics", "Diagnostic export pruning failed", error) }
+
     if (!installedHandler) {
       installedHandler = true
       val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -59,6 +58,15 @@ object CqutDiagnostics {
     store?.write(source, DiagnosticJson.bounded(event + mapOf("source" to source))) ?: false
   } catch (error: Exception) { Log.e("CqutDiagnostics", "Diagnostic persistence failed", error); false }
 
+  @Synchronized
+  fun persistBatch(source: String, events: List<Map<String, Any?>>): Boolean = try {
+    store?.writeBatch(source, events.map { DiagnosticJson.bounded(it + mapOf("source" to source)) }) ?: false
+  } catch (error: Exception) { Log.e("CqutDiagnostics", "Diagnostic batch failed", error); false }
+
+  fun snapshotFiles(): String {
+    policy.flush()
+    return synchronized(this) { store?.snapshotFiles()?.absolutePath ?: throw java.io.IOException("Diagnostics not initialized") }
+  }
   fun snapshot(): List<Map<String, Any?>> {
     policy.flush()
     return synchronized(this) { store?.snapshotLines()?.mapNotNull { line ->
@@ -69,15 +77,9 @@ object CqutDiagnostics {
   @Synchronized
   fun stats(): Map<String, Any> = store?.stats() ?: mapOf("bytes" to 0L, "files" to 0, "path" to "")
   fun clear(): Int { policy.clear(); return synchronized(this) { store?.clear() ?: 0 } }
-  fun prune(): Int { policy.flush(); return synchronized(this) { (store?.prune() ?: 0) + (exportStore?.prune() ?: 0) } }
+  fun prune(): Int { policy.flush(); return synchronized(this) { store?.prune() ?: 0 } }
   @Synchronized
-  fun publishExport(fileName: String, content: String): String = exportStore?.publish(fileName, content) ?: throw java.io.IOException("Diagnostics not initialized")
-  @Synchronized
-  fun exportStats(): Map<String, Any> = exportStore?.stats() ?: mapOf("bytes" to 0L, "files" to 0)
-  @Synchronized
-  fun pruneExports(): Int = exportStore?.prune() ?: 0
-  @Synchronized
-  fun clearExports(): Int = exportStore?.clear() ?: 0
+  fun publishExport(path: String): String = exportStore?.publish(path) ?: throw java.io.IOException("Diagnostics not initialized")
 
   private fun jsonMap(json: JSONObject): Map<String, Any?> = json.keys().asSequence().associateWith { jsonValue(json.get(it)) }
   private fun jsonValue(value: Any?): Any? = when (value) {

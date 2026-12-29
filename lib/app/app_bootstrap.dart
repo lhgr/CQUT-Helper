@@ -9,6 +9,7 @@ import 'package:cqut_helper/manager/theme_manager.dart';
 import 'package:cqut_helper/manager/onboarding_manager.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_background.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/utils/widget_navigation.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
@@ -25,48 +26,58 @@ Future<void> bootstrapAndRunApp(Widget Function() rootBuilder) async {
     enableFile: true,
     source: 'foreground',
   );
-  AppLogger.I.info(
-    'App',
-    'startup stage completed',
-    fields: {
-      'stage': 'logger',
-      'duration_ms': startupTimer.elapsedMilliseconds,
+  WidgetsBinding.instance.addObserver(_DiagnosticLifecycleObserver());
+  final root = await AppLogger.I.operation(
+    'app.startup',
+    trigger: 'process_start',
+    body: (operation) async {
+      final operationId = AppLogger.I.currentTraceId!;
+      AppLogger.I.step(
+        'app.loggerInitialized',
+        outcome: AppLogger.I.logFilePath == null ? 'skipped' : 'succeeded',
+        reason: AppLogger.I.logFilePath == null ? 'storage_unavailable' : null,
+        durationMs: startupTimer.elapsedMilliseconds,
+      );
+      await _runStartupStage(
+        'orientation',
+        () => SystemChrome.setPreferredOrientations([
+          DeviceOrientation.portraitUp,
+        ]),
+      );
+      await _runStartupStage('theme', ThemeManager().init);
+      await _runStartupStage(
+        'onboarding',
+        OnboardingManager.instance.initialize,
+      );
+      final scheduleBackgroundReady = _runStartupStage(
+        'schedule_background',
+        _preloadScheduleBackground,
+      );
+      await _runStartupStage('notifications', LocalNotifications.initialize);
+      await _runStartupStage(
+        'schedule_worker',
+        ScheduleUpdateWorker.initialize,
+      );
+      await _runStartupStage('widget_navigation', WidgetNavigation.initialize);
+      await scheduleBackgroundReady;
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        AppLogger.I.step(
+          'app.firstFrame',
+          operationId: operationId,
+          outcome: 'succeeded',
+          durationMs: startupTimer.elapsedMilliseconds,
+        );
+        unawaited(
+          AppLogger.I.runWithTraceIdAsync(operationId, _runAfterFirstFrame),
+        );
+      });
+      final root = rootBuilder();
+      operation.finish('succeeded', reason: 'root_widget_prepared');
+      return root;
     },
   );
-  WidgetsBinding.instance.addObserver(_DiagnosticLifecycleObserver());
-  await _runStartupStage(
-    'orientation',
-    () => SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]),
-  );
-  AppLogger.I.info(
-    'App',
-    'startup',
-    fields: {'log_file': AppLogger.I.logFilePath},
-  );
-
-  await _runStartupStage('theme', ThemeManager().init);
-  await _runStartupStage('onboarding', OnboardingManager.instance.initialize);
-  final scheduleBackgroundReady = _runStartupStage(
-    'schedule_background',
-    _preloadScheduleBackground,
-  );
-  await _runStartupStage('notifications', LocalNotifications.initialize);
-  await _runStartupStage('schedule_worker', ScheduleUpdateWorker.initialize);
-  await _runStartupStage('widget_navigation', WidgetNavigation.initialize);
-  await scheduleBackgroundReady;
-
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    AppLogger.I.info(
-      'App',
-      'first frame completed',
-      fields: {
-        'stage': 'first_frame',
-        'duration_ms': startupTimer.elapsedMilliseconds,
-      },
-    );
-    unawaited(_runAfterFirstFrame());
-  });
-  runApp(rootBuilder());
+  runApp(root);
 }
 
 Future<void> _runAfterFirstFrame() async {
@@ -107,29 +118,8 @@ Future<void> _runBackgroundStartupStage(
   }
 }
 
-Future<void> _runStartupStage(
-  String stage,
-  Future<void> Function() action,
-) async {
-  final timer = Stopwatch()..start();
-  try {
-    await action();
-    AppLogger.I.info(
-      'App',
-      'startup stage completed',
-      fields: {'stage': stage, 'duration_ms': timer.elapsedMilliseconds},
-    );
-  } catch (error, stackTrace) {
-    AppLogger.I.error(
-      'App',
-      'startup stage failed',
-      error: error,
-      stackTrace: stackTrace,
-      fields: {'stage': stage, 'duration_ms': timer.elapsedMilliseconds},
-    );
-    rethrow;
-  }
-}
+Future<void> _runStartupStage(String stage, Future<void> Function() action) =>
+    runDiagnosticOperation('app.startup', stage, action);
 
 class _DiagnosticLifecycleObserver extends WidgetsBindingObserver {
   @override

@@ -20,7 +20,8 @@ class _GraduationPageState extends State<GraduationPage> {
   late Future<GraduationSnapshot> _result = _query();
 
   Future<GraduationSnapshot> _query() =>
-      widget.fetch?.call() ?? runAcademicQuery(const GraduationApi().fetch);
+      widget.fetch?.call() ??
+      runAcademicQuery(const GraduationApi().fetch, name: 'graduation');
 
   Future<void> _refresh() async {
     setState(() => _result = _query());
@@ -181,6 +182,7 @@ class _GraduationCoursesPageState extends State<_GraduationCoursesPage> {
       runAcademicQuery(
         (session) =>
             const GraduationApi().fetchCourses(session, widget.requirement),
+        name: 'graduationCourses',
       );
 
   @override

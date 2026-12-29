@@ -36,6 +36,7 @@ class CourseApiException implements Exception {
 class CourseApi {
   final ApiClient _client = ApiClient();
   final AuthApi _authApi = AuthApi();
+  final _diagnostics = AppLogger.I.dioInterceptor(tag: 'CourseApi');
 
   static const String _timeTableApi =
       'https://timetable-cfc.cqut.edu.cn/api/courseSchedule/listWeekEvents';
@@ -82,10 +83,17 @@ class CourseApi {
       throw _mapDioException(error);
     }
     final body = <String, dynamic>{'campusName': campusName};
-    final resp = await _client.dio.post(_campusTimeInfoApi, data: body);
+    final resp = await _client.dio.post(
+      _campusTimeInfoApi,
+      data: body,
+      options: Options(extra: {'diagnostic_validate_response': true}),
+    );
     final items = parseCampusTimeInfoResponse(resp.data);
-    if (items != null) return items;
-    throw CourseApiException(
+    if (items != null) {
+      _diagnostics.logValidatedResponse(resp);
+      return items;
+    }
+    final error = CourseApiException(
       CourseApiErrorKind.invalidResponse,
       '校区节次信息返回格式异常，请稍后重试',
       statusCode: resp.statusCode,
@@ -95,6 +103,8 @@ class CourseApi {
         contentType: resp.headers.value(Headers.contentTypeHeader),
       ),
     );
+    _diagnostics.logValidationFailure(resp, error, StackTrace.current);
+    throw error;
   }
 
   static Map<String, Object?> campusTimeInfoResponseDiagnostics({
@@ -366,45 +376,59 @@ class CourseApi {
         data: body,
         options: Options(
           extra: {
+            'diagnostic_validate_response': true,
             'diagnostic_auth_attempt': allowReloginRetry ? 1 : 2,
             'diagnostic_auth_max_attempts': 2,
           },
         ),
       );
-      final parsed = _parseCourseResponse(response.data);
-      if (_isCustomEventMutationSuccess(parsed)) return;
-      if (allowReloginRetry && _looksLikeMutationAuthError(parsed)) {
-        await _forceRelogin(
-          userId: userId,
-          password: null,
-          encryptedPassword: encryptedPassword,
-        );
-        return await _mutateCustomEventOnce(
+      final parsed = _parseDiagnosticResponse(response);
+      if (_isCustomEventMutationSuccess(parsed)) {
+        _diagnostics.logValidatedResponse(response);
+        return;
+      }
+      final authError = _looksLikeMutationAuthError(parsed);
+      final failure = CourseApiException(
+        allowReloginRetry && authError
+            ? CourseApiErrorKind.authentication
+            : CourseApiErrorKind.invalidResponse,
+        _customEventMutationErrorMessage(parsed),
+      );
+      _diagnostics.logValidationFailure(
+        response,
+        failure,
+        StackTrace.current,
+        reason: authError ? 'authentication_rejected' : 'invalid_result',
+      );
+      if (!allowReloginRetry || !authError) throw failure;
+      await _retryAuthentication(
+        failure,
+        userId: userId,
+        password: null,
+        encryptedPassword: encryptedPassword,
+        retry: () => _mutateCustomEventOnce(
           url: url,
           body: body,
           userId: userId,
           encryptedPassword: encryptedPassword,
           allowReloginRetry: false,
-        );
-      }
-      throw CourseApiException(
-        CourseApiErrorKind.invalidResponse,
-        _customEventMutationErrorMessage(parsed),
+        ),
       );
     } on DioException catch (error) {
       if (allowReloginRetry &&
           _isAuthenticationStatus(error.response?.statusCode)) {
-        await _forceRelogin(
+        return _retryAuthentication(
+          error,
           userId: userId,
           password: null,
           encryptedPassword: encryptedPassword,
-        );
-        return _mutateCustomEventOnce(
-          url: url,
-          body: body,
-          userId: userId,
-          encryptedPassword: encryptedPassword,
-          allowReloginRetry: false,
+          retry: () => _mutateCustomEventOnce(
+            url: url,
+            body: body,
+            userId: userId,
+            encryptedPassword: encryptedPassword,
+            allowReloginRetry: false,
+          ),
         );
       }
       throw _mapDioException(error);
@@ -449,47 +473,56 @@ class CourseApi {
         data: body,
         options: Options(
           extra: {
+            'diagnostic_validate_response': true,
             'diagnostic_auth_attempt': allowReloginRetry ? 1 : 2,
             'diagnostic_auth_max_attempts': 2,
           },
         ),
       );
-      final parsed = _parseCourseResponse(resp.data);
-      if (_looksLikeAuthError(parsed) && allowReloginRetry) {
-        await _forceRelogin(
-          userId: userId,
-          password: password,
-          encryptedPassword: encryptedPassword,
-        );
-        return await _fetchWeekEventsOnce(
+      final parsed = _parseDiagnosticResponse(resp);
+      if (!_looksLikeAuthError(parsed)) {
+        _diagnostics.logValidatedResponse(resp);
+        return parsed;
+      }
+      final failure = CourseApiException(
+        CourseApiErrorKind.authentication,
+        _authErrorMessage(parsed),
+      );
+      _diagnostics.logValidationFailure(
+        resp,
+        failure,
+        StackTrace.current,
+        reason: 'authentication_rejected',
+      );
+      if (!allowReloginRetry) throw failure;
+      return await _retryAuthentication(
+        failure,
+        userId: userId,
+        password: password,
+        encryptedPassword: encryptedPassword,
+        retry: () => _fetchWeekEventsOnce(
           body: body,
           userId: userId,
           password: password,
           encryptedPassword: encryptedPassword,
           allowReloginRetry: false,
-        );
-      }
-      if (_looksLikeAuthError(parsed)) {
-        throw CourseApiException(
-          CourseApiErrorKind.authentication,
-          _authErrorMessage(parsed),
-        );
-      }
-      return parsed;
+        ),
+      );
     } on DioException catch (error) {
       if (allowReloginRetry &&
           _isAuthenticationStatus(error.response?.statusCode)) {
-        await _forceRelogin(
+        return _retryAuthentication(
+          error,
           userId: userId,
           password: password,
           encryptedPassword: encryptedPassword,
-        );
-        return _fetchWeekEventsOnce(
-          body: body,
-          userId: userId,
-          password: password,
-          encryptedPassword: encryptedPassword,
-          allowReloginRetry: false,
+          retry: () => _fetchWeekEventsOnce(
+            body: body,
+            userId: userId,
+            password: password,
+            encryptedPassword: encryptedPassword,
+            allowReloginRetry: false,
+          ),
         );
       }
       throw _mapDioException(error);
@@ -510,6 +543,39 @@ class CourseApi {
       );
     } on DioException catch (error) {
       throw _mapDioException(error);
+    }
+  }
+
+  Future<T> _retryAuthentication<T>(
+    Object cause, {
+    required String userId,
+    required String? password,
+    required String? encryptedPassword,
+    required Future<T> Function() retry,
+  }) async {
+    final logger = AppLogger.I;
+    logger.step(
+      'course.authenticationRetry',
+      outcome: 'started',
+      reason: 'authentication_rejected',
+    );
+    await _forceRelogin(
+      userId: userId,
+      password: password,
+      encryptedPassword: encryptedPassword,
+    );
+    final result = await retry();
+    logger.recoverStep(cause, attempt: 2);
+    logger.step('course.authenticationRetry', outcome: 'succeeded');
+    return result;
+  }
+
+  Map<String, dynamic> _parseDiagnosticResponse(Response<dynamic> response) {
+    try {
+      return _parseCourseResponse(response.data);
+    } catch (error, stackTrace) {
+      _diagnostics.logValidationFailure(response, error, stackTrace);
+      rethrow;
     }
   }
 

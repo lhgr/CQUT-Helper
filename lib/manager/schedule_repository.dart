@@ -1,6 +1,7 @@
 import 'package:cqut_helper/api/schedule/schedule_api.dart';
 import 'package:cqut_helper/manager/schedule_cache_database.dart';
 import 'package:cqut_helper/model/class_schedule_model.dart';
+import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ScheduleRepository {
@@ -9,7 +10,7 @@ class ScheduleRepository {
   static final ScheduleRepository shared = ScheduleRepository(ScheduleApi());
 
   final ScheduleApi api;
-  final Map<String, Future<ScheduleData>> _networkRequests = {};
+  final _networkRequests = <String, (Future<ScheduleData>, String?)>{};
 
   Future<ScheduleData> loadFromNetwork({
     required String userId,
@@ -31,7 +32,18 @@ class ScheduleRepository {
       refreshReminders,
     ].join('|');
     final existing = _networkRequests[key];
-    if (existing != null) return existing;
+    if (existing != null) {
+      AppLogger.I.step(
+        'schedule.networkJoined',
+        outcome: 'started',
+        fields: {
+          'sourceOperationId': existing.$2,
+          'week': weekNum,
+          'term': yearTerm,
+        },
+      );
+      return existing.$1;
+    }
 
     final request = api.loadFromNetwork(
       userId: userId,
@@ -43,11 +55,11 @@ class ScheduleRepository {
       waitForSideEffects: waitForSideEffects,
       refreshReminders: refreshReminders,
     );
-    _networkRequests[key] = request;
+    _networkRequests[key] = (request, AppLogger.I.currentTraceId);
     try {
       return await request;
     } finally {
-      if (identical(_networkRequests[key], request)) {
+      if (identical(_networkRequests[key]?.$1, request)) {
         _networkRequests.remove(key);
       }
     }

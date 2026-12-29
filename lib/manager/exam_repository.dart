@@ -10,6 +10,7 @@ import 'package:cqut_helper/utils/keyed_snapshot_diff.dart';
 import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -103,7 +104,18 @@ class ExamRepository extends ChangeNotifier {
   }
 
   /// Deduplicated across pages; returns cached data on failure and exposes [error].
-  Future<ExamSnapshot?> refresh({bool force = false}) async {
+  Future<ExamSnapshot?> refresh({bool force = false, String? trigger}) =>
+      traceDiagnosticWork(
+        'exam.refresh',
+        trigger: trigger ?? (force ? 'manual' : 'automatic'),
+        fields: const {'branch': true},
+        body: (operation) => _refresh(force, operation),
+      );
+
+  Future<ExamSnapshot?> _refresh(
+    bool force,
+    DiagnosticOperation operation,
+  ) async {
     final prefs = await _prefsProvider();
     await prefs.reload();
     final account = (prefs.getString('account') ?? '').trim();
@@ -111,19 +123,34 @@ class ExamRepository extends ChangeNotifier {
         _account == account &&
         ScheduleSettingsManager.isExamQueryEnabledIn(prefs) &&
         _pending != null) {
+      operation.finish('skipped', reason: 'request_in_flight');
       return _pending;
     }
     _loadFromPrefs(prefs);
-    if (!_enabled || account.isEmpty || _account != account) return null;
-    if (_pending != null) return _pending;
+    if (!_enabled || account.isEmpty || _account != account) {
+      operation.finish(
+        'skipped',
+        reason: account.isEmpty ? 'no_account' : 'query_disabled',
+      );
+      return null;
+    }
+    if (_pending != null) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return _pending;
+    }
     if (!force &&
         _snapshot != null &&
         DateTime.now().difference(_snapshot!.fetchedAt) < maxAge) {
+      operation.finish(
+        'skipped',
+        reason: 'fresh_cache',
+        fields: {'source': 'cache', 'count': exams.length},
+      );
       return _snapshot;
     }
     final generation = _generation;
     final cancelToken = CancelToken();
-    final request = _fetch(account, generation, cancelToken);
+    final request = _fetch(account, generation, cancelToken, operation);
     _cancelToken = cancelToken;
     _pending = request;
     notifyListeners();
@@ -142,6 +169,7 @@ class ExamRepository extends ChangeNotifier {
     String account,
     int generation,
     CancelToken cancelToken,
+    DiagnosticOperation operation,
   ) async {
     final previousSnapshot = _snapshot;
     int? requestEpoch;
@@ -155,6 +183,7 @@ class ExamRepository extends ChangeNotifier {
     }
 
     ExamSnapshot? discard(SharedPreferences prefs) {
+      operation.finish('skipped', reason: 'session_changed');
       if (generation == _generation) _loadFromPrefs(prefs);
       return null;
     }
@@ -192,6 +221,11 @@ class ExamRepository extends ChangeNotifier {
       _snapshot = result;
       _error = null;
       notifyListeners();
+      AppLogger.I.step(
+        'exam.dataApplied',
+        outcome: 'succeeded',
+        fields: {'source': 'network', 'count': result.exams.length},
+      );
       if (previousSnapshot != null && isCurrent(prefs)) {
         try {
           final message = buildChangeMessage(
@@ -201,12 +235,19 @@ class ExamRepository extends ChangeNotifier {
           if (message != null) {
             await _notifyExamChange('考试安排更新', message);
           }
+          AppLogger.I.step(
+            'exam.changeNotification',
+            outcome: message == null ? 'skipped' : 'succeeded',
+            reason: message == null ? 'no_change' : null,
+            fields: const {'branch': true},
+          );
         } catch (error, stackTrace) {
-          AppLogger.I.warn(
-            'ExamRepository',
-            'exam change notification failed',
+          AppLogger.I.step(
+            'exam.changeNotification',
+            outcome: 'failed',
             error: error,
             stackTrace: stackTrace,
+            fields: const {'branch': true},
           );
         }
       }
@@ -214,31 +255,50 @@ class ExamRepository extends ChangeNotifier {
       if (!isCurrent(prefs)) return discard(prefs);
       try {
         await _rescheduleExams(account, result.exams);
+        AppLogger.I.step(
+          'exam.remindersRescheduled',
+          outcome: 'succeeded',
+          fields: const {'branch': true},
+        );
       } catch (error, stackTrace) {
-        AppLogger.I.warn(
-          'ExamRepository',
-          'exam reminder reschedule failed',
+        AppLogger.I.step(
+          'exam.remindersRescheduled',
+          outcome: 'failed',
           error: error,
           stackTrace: stackTrace,
+          fields: const {'branch': true},
         );
       }
       try {
         await _updateWidgets();
       } catch (error, stackTrace) {
-        AppLogger.I.warn(
-          'ExamRepository',
-          'widget update failed after exam persistence',
+        AppLogger.I.step(
+          'exam.widgetUpdated',
+          outcome: 'failed',
           error: error,
           stackTrace: stackTrace,
+          fields: const {'branch': true},
         );
       }
       return result;
-    } catch (error) {
+    } catch (error, stackTrace) {
       final prefs = await _prefsProvider();
       await prefs.reload();
       if (!isCurrent(prefs)) return discard(prefs);
       _error = error;
       notifyListeners();
+      operation.finish(
+        'failed',
+        reason: error is ExamAuthenticationException
+            ? 'reauthentication_required'
+            : 'query_failed',
+        error: error,
+        stackTrace: stackTrace,
+        fields: {
+          'source': _snapshot == null ? 'none' : 'cache',
+          'count': exams.length,
+        },
+      );
       return _snapshot;
     }
   }

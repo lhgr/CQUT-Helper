@@ -1,9 +1,16 @@
 part of 'ClassSchedule.dart';
 
 extension _ClassScheduleLoading on _ClassscheduleViewState {
-  Future<void> _loadInitialData() async {
+  Future<void> _loadInitialData() => AppLogger.I.operation(
+    'schedule.initialLoad',
+    trigger: 'page_opened',
+    body: _loadInitialDataInOperation,
+  );
+
+  Future<void> _loadInitialDataInOperation(
+    DiagnosticOperation operation,
+  ) async {
     final generation = _viewGeneration;
-    final elapsed = Stopwatch()..start();
     await _settingsManager.load();
     if (!mounted || generation != _viewGeneration) return;
     _setState(() {});
@@ -25,17 +32,13 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
     var currentWeekScheduledPrefetch = false;
     if (cachedData != null) {
       _processLoadedData(cachedData, isInitial: true);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        AppLogger.I.info(
-          'ClassSchedule',
-          'initial cached schedule displayed',
-          fields: {
-            'stage': 'initial_cached_schedule',
-            'duration_ms': elapsed.elapsedMilliseconds,
-          },
-        );
-      });
+      AppLogger.I.step(
+        'schedule.pageApplied',
+        outcome: identical(_currentScheduleData, cachedData)
+            ? 'succeeded'
+            : 'skipped',
+        fields: {'data_source': 'disk_cache'},
+      );
       await _syncToDeviceDate();
       if (!mounted || generation != _viewGeneration) return;
       await _loadRefreshSnapshot();
@@ -50,6 +53,11 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
       if (fresh) {
         _controller.hydrateCurrentStatusFromCache(visibleData);
         shouldRefreshCurrentWeek = false;
+        AppLogger.I.step(
+          'schedule.networkLoad',
+          outcome: 'skipped',
+          reason: 'cache_fresh',
+        );
         _setState(() {
           _loading = false;
         });
@@ -57,7 +65,11 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
     }
 
     if (shouldRefreshCurrentWeek) {
-      final refreshed = await _loadFromNetwork(fromInitialBoot: true);
+      final refreshed = await _loadFromNetworkInOperation(
+        operation,
+        updateWidgetPins: false,
+        fromInitialBoot: true,
+      );
       currentWeekScheduledPrefetch = refreshed != null;
       if (refreshed == null &&
           (_error == null || _currentScheduleData == null)) {
@@ -240,7 +252,17 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
     });
   }
 
-  Future<void> _runAllWeeksPrefetch(ScheduleData currentData) async {
+  Future<void> _runAllWeeksPrefetch(ScheduleData currentData) =>
+      AppLogger.I.operation(
+        'schedule.prefetch',
+        trigger: 'deferred_week_prefetch',
+        body: (operation) => _prefetchAllWeeks(currentData, operation),
+      );
+
+  Future<void> _prefetchAllWeeks(
+    ScheduleData currentData,
+    DiagnosticOperation operation,
+  ) async {
     final scope = _prefetchScope;
     _allWeeksPrefetchInFlight = true;
     var resumeCancelled = false;
@@ -249,7 +271,19 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
         currentData,
         null,
       );
-      if (!mounted || scope != _prefetchScope) return;
+      if (!mounted || scope != _prefetchScope) {
+        operation.finish('skipped', reason: 'prefetch_scope_changed');
+        return;
+      }
+      if (result.failedWeeks.isNotEmpty) {
+        operation.finish(
+          'failed',
+          reason: 'week_fetch_failed',
+          fields: {'failedCount': result.failedWeeks.length},
+        );
+      } else if (!result.completed) {
+        operation.finish('cancelled', reason: 'prefetch_interrupted');
+      }
       resumeCancelled = !result.completed && result.failedWeeks.isEmpty;
       _allWeeksPrefetchAttempted = result.failedWeeks.isNotEmpty;
       _allWeeksPrefetchComplete =
@@ -257,12 +291,7 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
     } catch (error, stackTrace) {
       if (!mounted || scope != _prefetchScope) return;
       _allWeeksPrefetchAttempted = true;
-      AppLogger.I.error(
-        'ClassSchedule',
-        'background prefetch failed',
-        error: error,
-        stackTrace: stackTrace,
-      );
+      operation.finish('failed', error: error, stackTrace: stackTrace);
     } finally {
       if (scope == _prefetchScope) {
         _allWeeksPrefetchInFlight = false;
@@ -369,23 +398,32 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
     String? weekNum,
     String? yearTerm,
     bool updateWidgetPins = false,
-    bool fromInitialBoot = false,
-  }) => AppLogger.I.runWithTraceIdAsync(
-    AppLogger.I.currentTraceId ?? AppLogger.I.newTraceId(),
-    () => _loadFromNetworkInOperation(
+    String trigger = 'manual_refresh',
+  }) => AppLogger.I.operation(
+    'schedule.refresh',
+    trigger: trigger,
+    fields: {
+      'week': weekNum,
+      'term': yearTerm,
+      'updateWidgetPins': updateWidgetPins,
+    },
+    body: (operation) => _loadFromNetworkInOperation(
+      operation,
       weekNum: weekNum,
       yearTerm: yearTerm,
       updateWidgetPins: updateWidgetPins,
-      fromInitialBoot: fromInitialBoot,
+      fromInitialBoot: false,
     ),
   );
 
-  Future<ScheduleData?> _loadFromNetworkInOperation({
+  Future<ScheduleData?> _loadFromNetworkInOperation(
+    DiagnosticOperation operation, {
     String? weekNum,
     String? yearTerm,
     required bool updateWidgetPins,
     required bool fromInitialBoot,
   }) async {
+    final before = _currentScheduleData;
     final generation = ++_viewGeneration;
     _cancelLocation();
     _failedWeeks.clear();
@@ -399,9 +437,30 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
 
     int? selection;
     var cancelled = false;
+    String? discardReason() {
+      if (!mounted) return 'page_disposed';
+      if (generation != _viewGeneration ||
+          (selection != null && selection != _controller.selectionVersion)) {
+        return 'selection_changed';
+      }
+      return null;
+    }
+
+    void discard(String reason) {
+      AppLogger.I.step(
+        'schedule.pageApplied',
+        outcome: 'skipped',
+        reason: reason,
+      );
+      operation.finish('skipped', reason: reason);
+    }
+
     try {
       await _controller.loadCredentials();
-      if (!mounted || generation != _viewGeneration) return null;
+      if (discardReason() case final reason?) {
+        discard(reason);
+        return null;
+      }
       final request = _controller.loadFromNetwork(
         weekNum: weekNum,
         yearTerm: yearTerm,
@@ -414,9 +473,8 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
 
       selection = _controller.selectionVersion;
       final data = await request;
-      if (!mounted ||
-          generation != _viewGeneration ||
-          selection != _controller.selectionVersion) {
+      if (discardReason() case final reason?) {
+        discard(reason);
         return null;
       }
       final receivedAt = DateTime.now();
@@ -431,11 +489,21 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
         if (_schoolTodayDate != null) break;
       }
 
+      recordScheduleDataCompared(before, data);
       _processLoadedData(
         data,
         keepCurrentSelection:
             fromInitialBoot && _userChangedWeekDuringInitialBoot,
       );
+      if (identical(_currentScheduleData, data)) {
+        AppLogger.I.step(
+          'schedule.pageApplied',
+          outcome: 'succeeded',
+          fields: {'data_source': 'network', 'week': data.weekNum},
+        );
+      } else {
+        discard('selection_preserved');
+      }
       await _loadRefreshSnapshot();
       if (!mounted || generation != _viewGeneration) return null;
       _schedulePrefetch(data);
@@ -457,26 +525,33 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
     } catch (e, stackTrace) {
       if (e is DioException && e.type == DioExceptionType.cancel) {
         cancelled = true;
+        final reason = discardReason();
+        if (reason != null) {
+          discard(reason);
+        } else {
+          AppLogger.I.step(
+            'schedule.pageApplied',
+            outcome: 'cancelled',
+            reason: 'request_cancelled',
+          );
+          operation.finish('cancelled', reason: 'request_cancelled');
+        }
         return null;
       }
-      if (!mounted ||
-          generation != _viewGeneration ||
-          (selection != null && selection != _controller.selectionVersion)) {
+      if (discardReason() case final reason?) {
+        discard(reason);
         return null;
       }
-      AppLogger.I.logOperationOutcome(
-        'ClassSchedule',
-        'Failed to load schedule',
-        outcome: 'failed',
-        error: e,
-        stackTrace: stackTrace,
-        fields: {
-          'stage': 'schedule_page_load',
-          'trigger': fromInitialBoot
-              ? 'schedule_initial_load'
-              : 'schedule_manual_refresh',
-        },
-      );
+      if (e is ScheduleCredentialsUnavailable) {
+        discard(e.reason);
+      } else {
+        AppLogger.I.step(
+          'schedule.pageApplied',
+          outcome: 'skipped',
+          reason: 'load_failed',
+        );
+        operation.finish('failed', error: e, stackTrace: stackTrace);
+      }
       _setState(() {
         final text = e.toString().toLowerCase();
         _error =
@@ -526,7 +601,19 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
     });
   }
 
-  Future<void> _ensureWeekLoaded(String weekNum, String yearTerm) async {
+  Future<void> _ensureWeekLoaded(String weekNum, String yearTerm) =>
+      AppLogger.I.operation(
+        'schedule.weekSelected',
+        trigger: 'week_retry',
+        fields: {'week': weekNum, 'term': yearTerm},
+        body: (operation) => _applySelectedWeek(weekNum, yearTerm, operation),
+      );
+
+  Future<void> _applySelectedWeek(
+    String weekNum,
+    String yearTerm,
+    DiagnosticOperation operation,
+  ) async {
     final generation = _viewGeneration;
     final account = _controller.userId;
     final wInt = int.tryParse(weekNum) ?? 0;
@@ -540,18 +627,19 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
         updateLastViewed: true,
       );
     } catch (error, stackTrace) {
-      AppLogger.I.error(
-        'ClassSchedule',
-        'Failed to load selected week',
-        error: error,
-        stackTrace: stackTrace,
-      );
+      operation.finish('failed', error: error, stackTrace: stackTrace);
     }
     if (!mounted ||
         generation != _viewGeneration ||
         account != _controller.userId ||
         _currentTerm != yearTerm ||
         _weekList?[_currentWeekIndex] != weekNum) {
+      AppLogger.I.step(
+        'schedule.pageApplied',
+        outcome: 'skipped',
+        reason: 'selection_changed',
+      );
+      operation.finish('skipped', reason: 'selection_changed');
       return;
     }
     if (_weekCache[wInt] case final data?) {
@@ -559,6 +647,11 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
         _failedWeeks.remove(failureKey);
         _currentScheduleData = data;
       });
+      AppLogger.I.step(
+        'schedule.pageApplied',
+        outcome: 'succeeded',
+        fields: {'week': weekNum, 'term': yearTerm},
+      );
       _schedulePrefetch(data);
       final calendar = _academicCalendar;
       if (calendar != null) {
@@ -568,6 +661,14 @@ extension _ClassScheduleLoading on _ClassscheduleViewState {
       _setState(() {
         if (!success) _failedWeeks.add(failureKey);
       });
+      AppLogger.I.step(
+        'schedule.pageApplied',
+        outcome: 'skipped',
+        reason: 'data_unavailable',
+      );
+      if (operation.outcome == 'succeeded') {
+        operation.finish('failed', reason: 'data_unavailable');
+      }
     }
   }
 

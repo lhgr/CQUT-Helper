@@ -113,7 +113,7 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed &&
         (ModalRoute.isCurrentOf(context) ?? false)) {
-      unawaited(_repository.refresh());
+      unawaited(_repository.refresh(trigger: 'app_resumed'));
     }
   }
 
@@ -125,7 +125,7 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
       _openInitial();
     }
     if (!_repository.enabled) return;
-    await _repository.refresh();
+    await _repository.refresh(trigger: 'page_opened');
     if (!mounted) return;
     setState(() => _loading = false);
     _openInitial();
@@ -153,7 +153,7 @@ class _ExamsPageState extends State<ExamsPage> with WidgetsBindingObserver {
     if (_repository.requiresReauthentication) {
       if (!await requestReauthentication(context) || !mounted) return;
     }
-    await _repository.refresh(force: true);
+    await _repository.refresh(force: true, trigger: 'manual');
   }
 
   @override

@@ -15,7 +15,18 @@ extension _ClassScheduleNavigation on _ClassscheduleViewState {
     unawaited(_openLocatedWeek(target));
   }
 
-  Future<void> _openLocatedWeek(ScheduleLocationRequest target) async {
+  Future<void> _openLocatedWeek(ScheduleLocationRequest target) =>
+      AppLogger.I.operation(
+        'schedule.openWeek',
+        trigger: 'schedule_message',
+        fields: {'week': target.weekNum, 'term': target.yearTerm},
+        body: (operation) => _openLocatedWeekInOperation(target, operation),
+      );
+
+  Future<void> _openLocatedWeekInOperation(
+    ScheduleLocationRequest target,
+    DiagnosticOperation operation,
+  ) async {
     final generation = ++_viewGeneration;
     _resetDeferredWork();
     _setState(() {
@@ -30,9 +41,13 @@ extension _ClassScheduleNavigation on _ClassscheduleViewState {
         _locationTarget?.token == target.token;
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (!current()) return;
+      if (!current()) {
+        operation.finish('skipped', reason: 'selection_changed');
+        return;
+      }
       if ((prefs.getString('account') ?? '').trim() != target.userId) {
         _setState(_cancelLocation);
+        operation.finish('skipped', reason: 'account_changed');
         return;
       }
       if (target.yearTerm.isEmpty || (int.tryParse(target.weekNum) ?? 0) <= 0) {
@@ -47,11 +62,18 @@ extension _ClassScheduleNavigation on _ClassscheduleViewState {
             target.weekNum,
             target.yearTerm,
           );
-      if (!current()) return;
+      if (!current()) {
+        operation.finish('skipped', reason: 'selection_changed');
+        return;
+      }
       final latestPrefs = await SharedPreferences.getInstance();
-      if (!current()) return;
+      if (!current()) {
+        operation.finish('skipped', reason: 'selection_changed');
+        return;
+      }
       if ((latestPrefs.getString('account') ?? '').trim() != target.userId) {
         _setState(_cancelLocation);
+        operation.finish('skipped', reason: 'account_changed');
         return;
       }
       if ((data.yearTerm ?? '').trim() != target.yearTerm ||
@@ -68,27 +90,37 @@ extension _ClassScheduleNavigation on _ClassscheduleViewState {
         _error = null;
         _cancelLocation();
       });
+      AppLogger.I.step(
+        'schedule.pageApplied',
+        outcome: 'succeeded',
+        fields: {
+          'week': target.weekNum,
+          if (memory != null) 'data_source': 'memory_cache',
+        },
+      );
       await _controller.rememberSelection(data);
     } catch (error, stackTrace) {
-      if (!current()) return;
+      if (!current()) {
+        operation.finish('skipped', reason: 'selection_changed');
+        return;
+      }
       SharedPreferences? prefs;
       try {
         prefs = await SharedPreferences.getInstance();
       } catch (_) {
         // A storage failure must still leave a recoverable destination error.
       }
-      if (!current()) return;
+      if (!current()) {
+        operation.finish('skipped', reason: 'selection_changed');
+        return;
+      }
       if (prefs != null &&
           (prefs.getString('account') ?? '').trim() != target.userId) {
         _setState(_cancelLocation);
+        operation.finish('skipped', reason: 'account_changed');
         return;
       }
-      AppLogger.I.warn(
-        'ClassSchedule',
-        'Unable to open message week',
-        error: error,
-        stackTrace: stackTrace,
-      );
+      operation.finish('failed', error: error, stackTrace: stackTrace);
       _setState(() {
         _locationLoading = false;
         _locationNeedsLogin =

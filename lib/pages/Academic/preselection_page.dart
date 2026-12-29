@@ -4,6 +4,7 @@ import 'package:cqut_helper/api/jwxt/preselection_api.dart';
 import 'package:cqut_helper/manager/academic_query_session.dart';
 import 'package:cqut_helper/pages/Login/Login.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,10 +27,16 @@ class _PreselectionPageState extends State<PreselectionPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    unawaited(_load(trigger: 'page_opened'));
   }
 
-  Future<void> _load() async {
+  Future<void> _load({String trigger = 'manual'}) => traceDiagnosticWork(
+    'academic.preselection',
+    trigger: trigger,
+    body: _loadPreselection,
+  );
+
+  Future<void> _loadPreselection(DiagnosticOperation operation) async {
     setState(() {
       _loading = true;
       _error = null;
@@ -38,9 +45,29 @@ class _PreselectionPageState extends State<PreselectionPage> {
     try {
       final snapshot =
           await (widget.fetch?.call() ??
-              runAcademicQuery(const PreselectionApi().fetch));
-      if (mounted) setState(() => _snapshot = snapshot);
-    } catch (error) {
+              runAcademicQuery(
+                const PreselectionApi().fetch,
+                name: 'preselectionRequest',
+              ));
+      if (mounted) {
+        setState(() => _snapshot = snapshot);
+        operation.finish(
+          'succeeded',
+          fields: {
+            'available': snapshot.available.length,
+            'selected': snapshot.selected.length,
+          },
+        );
+      } else {
+        operation.finish('skipped', reason: 'page_disposed');
+      }
+    } catch (error, stackTrace) {
+      operation.finish(
+        'failed',
+        error: error,
+        stackTrace: stackTrace,
+        fields: {'error_shown': mounted},
+      );
       if (mounted) setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -51,7 +78,7 @@ class _PreselectionPageState extends State<PreselectionPage> {
     if (_error is AcademicQueryAuthenticationException) {
       if (!await requestReauthentication(context) || !mounted) return;
     }
-    await _load();
+    await _load(trigger: 'manual_retry');
   }
 
   @override

@@ -4,6 +4,7 @@ import 'package:cqut_helper/api/jwxt/classrooms_api.dart';
 import 'package:cqut_helper/api/jwxt/jwxt_query_grid.dart';
 import 'package:cqut_helper/manager/academic_query_session.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -81,7 +82,8 @@ class _ClassroomsPageState extends State<ClassroomsPage> {
     setState(() => _catalogError = null);
     try {
       final catalog =
-          await (widget.loadCatalog?.call() ?? runner.run(_api.loadCatalog));
+          await (widget.loadCatalog?.call() ??
+              runner.run(_api.loadCatalog, name: 'classroomCatalog'));
       if (!mounted || !identical(runner, _runner)) return;
       setState(() => _catalog = catalog);
       _selectScope(catalog.defaultScope);
@@ -154,7 +156,7 @@ class _ClassroomsPageState extends State<ClassroomsPage> {
                   return null;
                 }
                 return _api.loadOptions(session, scope, now: _now);
-              }));
+              }, name: 'classroomOptions'));
       if (mounted && identical(runner, _runner) && options != null) {
         _cache[scope] = (options: options, expiresAt: _now.add(_optionsTtl));
       }
@@ -195,7 +197,13 @@ class _ClassroomsPageState extends State<ClassroomsPage> {
     });
   }
 
-  Future<void> _query() async {
+  Future<void> _query() => traceDiagnosticWork(
+    'academic.classrooms',
+    trigger: 'manual',
+    body: _queryClassrooms,
+  );
+
+  Future<void> _queryClassrooms(DiagnosticOperation operation) async {
     final scope = _scope;
     final options = _options;
     final week = _week;
@@ -204,6 +212,10 @@ class _ClassroomsPageState extends State<ClassroomsPage> {
         options == null ||
         week == null ||
         _selectedPeriods.isEmpty) {
+      operation.finish(
+        'skipped',
+        reason: _querying ? 'request_in_flight' : 'filters_incomplete',
+      );
       return;
     }
     final runner = _runner;
@@ -231,6 +243,10 @@ class _ClassroomsPageState extends State<ClassroomsPage> {
             _week != filters.week ||
             _building != filters.building ||
             _selectedPeriods.length != filters.periods.length) {
+          operation.finish(
+            'skipped',
+            reason: mounted ? 'selection_changed' : 'page_disposed',
+          );
           return;
         }
       }
@@ -239,13 +255,27 @@ class _ClassroomsPageState extends State<ClassroomsPage> {
               runner.run((session) async {
                 if (!mounted || revision != _filterRevision) return null;
                 return _api.fetch(session, filters);
-              }));
-      if (!mounted || revision != _filterRevision || records == null) return;
+              }, name: 'classroomRequest'));
+      if (!mounted || revision != _filterRevision || records == null) {
+        operation.finish(
+          'skipped',
+          reason: mounted ? 'selection_changed' : 'page_disposed',
+        );
+        return;
+      }
       setState(() => _records = records);
       revealAcademicQueryResult(_resultKey);
+      operation.finish('succeeded', fields: {'count': records.length});
     } on AcademicQueryAccountChangedException catch (error) {
+      operation.finish('skipped', reason: 'account_changed');
       if (mounted && identical(runner, _runner)) _resetAccount(error);
-    } catch (error) {
+    } catch (error, stackTrace) {
+      operation.finish(
+        'failed',
+        error: error,
+        stackTrace: stackTrace,
+        fields: {'error_shown': mounted && revision == _filterRevision},
+      );
       if (mounted && revision == _filterRevision) {
         setState(() => _queryError = error);
       }

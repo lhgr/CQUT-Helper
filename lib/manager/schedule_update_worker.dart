@@ -181,7 +181,12 @@ class ScheduleUpdateWorker {
               'adjacent widget week prefetch failed',
               error: error,
               stackTrace: stackTrace,
-              fields: {'week': week, 'term': currentTerm},
+              fields: {
+                'week': week,
+                'term': currentTerm,
+                'branch': true,
+                'stage': 'widget_adjacent_week',
+              },
             );
           }
         }
@@ -355,7 +360,11 @@ class ScheduleUpdateWorker {
     }
     final generation = _foregroundGeneration;
     _foregroundConfig = config;
-    final future = _refreshForeground(userId, generation);
+    final future = AppLogger.I.operation(
+      'schedule.foregroundSync',
+      trigger: 'app_resumed',
+      body: (operation) => _refreshForeground(userId, generation, operation),
+    );
     _foregroundSync = future;
     try {
       await future;
@@ -371,11 +380,15 @@ class ScheduleUpdateWorker {
     }
   }
 
-  static Future<void> _refreshForeground(String userId, int generation) async {
+  static Future<void> _refreshForeground(
+    String userId,
+    int generation,
+    DiagnosticOperation operation,
+  ) async {
     try {
       await CourseReminderScheduler.batchForUser(
         userId,
-        () => _refreshForegroundBatch(userId, generation),
+        () => _refreshForegroundBatch(userId, generation, operation),
       );
     } catch (error, stackTrace) {
       AppLogger.I.warn(
@@ -383,6 +396,7 @@ class ScheduleUpdateWorker {
         'foreground reminder batch failed',
         error: error,
         stackTrace: stackTrace,
+        fields: {'branch': true, 'stage': 'reminders'},
       );
     } finally {
       // Publish after the entire batch (including reminder completion), even
@@ -395,7 +409,16 @@ class ScheduleUpdateWorker {
         await WidgetUpdater.updateTodayWidget(
           trigger: 'foreground_sync_complete',
         );
-        if (isCurrentAccount()) ScheduleUpdateIntents.requestScheduleUpdated();
+        if (isCurrentAccount()) {
+          ScheduleUpdateIntents.requestScheduleUpdated();
+          AppLogger.I.step(
+            'schedule.pageUpdateRequested',
+            outcome: 'submitted',
+            reason: 'view_update_dispatched',
+          );
+        }
+      } else {
+        operation.finish('skipped', reason: 'account_changed');
       }
     }
   }
@@ -403,6 +426,7 @@ class ScheduleUpdateWorker {
   static Future<void> _refreshForegroundBatch(
     String userId,
     int generation,
+    DiagnosticOperation operation,
   ) async {
     final prefs = await SharedPreferences.getInstance();
     bool isCurrentAccount() =>
@@ -438,8 +462,15 @@ class ScheduleUpdateWorker {
             'foreground timetable refresh failed',
             error: error,
             stackTrace: stackTrace,
+            fields: {'branch': true, 'stage': 'timetable_refresh'},
           );
         }
+      } else {
+        AppLogger.I.step(
+          'schedule.networkLoad',
+          outcome: 'skipped',
+          reason: 'missing_credentials',
+        );
       }
       if (!isCurrentAccount()) return;
       await AcademicCalendarManager.instance.initializeFromPreferences();
@@ -457,12 +488,7 @@ class ScheduleUpdateWorker {
       if (!isCurrentAccount()) return;
       await CourseReminderScheduler.rescheduleForUser(userId);
     } catch (error, stackTrace) {
-      AppLogger.I.warn(
-        'ScheduleUpdateWorker',
-        'foreground sync failed',
-        error: error,
-        stackTrace: stackTrace,
-      );
+      operation.finish('failed', error: error, stackTrace: stackTrace);
     }
   }
 
@@ -497,13 +523,28 @@ class ScheduleUpdateWorker {
     final operationStage = isForeground
         ? 'foreground_refresh'
         : 'background_refresh';
+    final trigger = inputData?['trigger'] is String
+        ? inputData!['trigger'] as String
+        : 'scheduler';
+    final parentId = isForeground ? logger.currentTraceId : null;
+    final lifecycleId = logger.newTraceId();
+    final lifecycle = isForeground ? 'foreground_sync' : 'background_task';
     final refreshId = inputData?['refreshId'] is String
         ? (inputData!['refreshId'] as String).trim()
         : '';
     try {
-      return await logger.runWithTraceIdAsync(
-        refreshId.isEmpty ? logger.newTraceId() : refreshId,
-        () async {
+      return await logger.operation(
+        'schedule.workerRun',
+        trigger: trigger,
+        operationId: refreshId.isEmpty ? null : refreshId,
+        fields: {
+          'task': task,
+          'parentOperationId': ?parentId,
+          'mode': operationStage,
+          'lifecycle': lifecycle,
+          'lifecycle_id': lifecycleId,
+        },
+        body: (operation) async {
           final elapsed = Stopwatch()..start();
           final stageClock = Stopwatch()..start();
           final durations = <String, int>{};
@@ -513,8 +554,8 @@ class ScheduleUpdateWorker {
             'reason': 'unhandled_failure',
             'stage': stage,
             'task': task,
-            'lifecycle': isForeground ? 'foreground_sync' : 'background_task',
-            'lifecycle_id': logger.newTraceId(),
+            'lifecycle': lifecycle,
+            'lifecycle_id': lifecycleId,
             'data_source': 'none',
             'network_outcome': 'not_attempted',
             'cache_used': false,
@@ -527,6 +568,11 @@ class ScheduleUpdateWorker {
             stage = next;
             stageClock.reset();
             diagnosticOutcome['stage'] = next;
+            logger.step(
+              'schedule.workerStage',
+              outcome: 'started',
+              fields: {'phase': next},
+            );
           }
 
           Object? taskError;
@@ -538,17 +584,6 @@ class ScheduleUpdateWorker {
                 diagnosticOutcome['pipeline_stage'] ?? stage;
           }
 
-          logger.info(
-            'ScheduleUpdateWorker',
-            isForeground
-                ? 'foreground sync started'
-                : 'background task started',
-            fields: {
-              ...diagnosticOutcome,
-              'diagnostic_kind': 'operation',
-              'outcome': 'started',
-            },
-          );
           try {
             if (recordsBackgroundHealth) {
               await recordScheduleUpdateWorkerState(
@@ -593,12 +628,9 @@ class ScheduleUpdateWorker {
                 ...durations,
               },
             };
-            logger.logOperationOutcome(
-              'ScheduleUpdateWorker',
-              isForeground
-                  ? 'foreground sync finished'
-                  : 'background task finished',
-              outcome: diagnosticOutcome['outcome'] as String,
+            operation.finish(
+              diagnosticOutcome['outcome'] as String,
+              reason: diagnosticOutcome['reason']?.toString(),
               error: taskError,
               stackTrace: taskStack,
               fields: fields,
@@ -719,6 +751,7 @@ class ScheduleUpdateWorker {
             stackTrace: stackTrace,
             fields: {
               'stage': 'schedule_follow_up',
+              'branch': true,
               'trigger': trigger,
               'task': task,
               'duration_ms': clock.elapsedMilliseconds,
@@ -811,7 +844,7 @@ class ScheduleUpdateWorker {
     if (scheduledUserId.isNotEmpty && scheduledUserId != userId) {
       return done(
         status: 'skip_stale_account',
-        fields: {'scheduledUserId': scheduledUserId},
+        fields: const {'scheduledAccountMatched': false},
       );
     }
     final encryptedPassword =
@@ -933,6 +966,16 @@ class ScheduleUpdateWorker {
         },
       );
     }
+    AppLogger.I.step(
+      'schedule.cacheRead',
+      outcome: currentData == null ? 'skipped' : 'succeeded',
+      reason: currentData == null ? 'cache_miss' : null,
+      fields: {
+        'data_source': 'disk_cache',
+        'week': currentData?.weekNum,
+        'term': currentData?.yearTerm,
+      },
+    );
     diagnosticOutcome.addAll({
       'cache_available': currentData != null,
       'cache_used': currentData != null,

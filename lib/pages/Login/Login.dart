@@ -4,7 +4,7 @@ import 'package:cqut_helper/manager/onboarding_manager.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/pages/Login/ForgetPassword.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
-import 'package:cqut_helper/utils/diagnostic_operation.dart';
+import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:dio/dio.dart';
@@ -82,6 +82,12 @@ class _LoginPageState extends State<LoginPage> {
 
     if (_formKey.currentState?.validate() != true) {
       (account.isEmpty ? _accountFocus : _passwordFocus).requestFocus();
+      await AppLogger.I.operation(
+        'auth.signIn',
+        trigger: widget.reauthenticate ? 'reauthentication' : 'manual',
+        body: (operation) async =>
+            operation.finish('skipped', reason: 'form_invalid'),
+      );
       return;
     }
 
@@ -92,47 +98,70 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     try {
-      await runDiagnosticOperation('Login', 'sign_in', () async {
-        await _authApi.resetLoginContext();
-        if (useSavedPassword) {
-          await _authApi.loginWithEncrypted(
-            account: account,
-            encryptedPassword: _savedEncryptedPassword!,
+      await AppLogger.I.operation(
+        'auth.signIn',
+        trigger: widget.reauthenticate ? 'reauthentication' : 'manual',
+        body: (_) async {
+          AppLogger.I.step(
+            'auth.credentialSelected',
+            fields: {'source': useSavedPassword ? 'saved' : 'entered'},
           );
-        } else {
-          await _authApi.login(account: account, password: password);
-        }
-
-        final prefs = await SharedPreferences.getInstance();
-        final previousAccount = (prefs.getString('account') ?? '').trim();
-        if (previousAccount.isNotEmpty && previousAccount != account) {
-          await ScheduleSettingsManager.clearQuerySettings();
-        }
-        await prefs.setString('account', account);
-        await WidgetUpdater.updateTodayWidget(trigger: 'login');
-        await prefs.setInt(
-          'schedule_notice_login_marker_$account',
-          DateTime.now().millisecondsSinceEpoch,
-        );
-        if (useSavedPassword) {
-          await _credentialStore.writeEncryptedPassword(
-            _savedEncryptedPassword!,
-          );
-        } else {
-          final encrypted = _authApi.encryptPassword(password);
-          await _credentialStore.writeEncryptedPassword(encrypted);
-        }
-
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('登录成功')));
-          if (widget.reauthenticate) {
-            Navigator.of(context).pop(true);
+          await _authApi.resetLoginContext();
+          if (useSavedPassword) {
+            await _authApi.loginWithEncrypted(
+              account: account,
+              encryptedPassword: _savedEncryptedPassword!,
+            );
           } else {
-            Navigator.of(context).pushReplacementNamed('/');
+            await _authApi.login(account: account, password: password);
           }
-        }
-      });
+
+          AppLogger.I.step('auth.verified', outcome: 'succeeded');
+          final prefs = await SharedPreferences.getInstance();
+          final previousAccount = (prefs.getString('account') ?? '').trim();
+          final switched =
+              previousAccount.isNotEmpty && previousAccount != account;
+          if (switched) {
+            await ScheduleSettingsManager.clearQuerySettings();
+          }
+          AppLogger.I.step(
+            'auth.accountCompared',
+            fields: {'changed': switched},
+          );
+          await prefs.setString('account', account);
+          await WidgetUpdater.updateTodayWidget(trigger: 'login');
+          await prefs.setInt(
+            'schedule_notice_login_marker_$account',
+            DateTime.now().millisecondsSinceEpoch,
+          );
+          if (useSavedPassword) {
+            await _credentialStore.writeEncryptedPassword(
+              _savedEncryptedPassword!,
+            );
+          } else {
+            final encrypted = _authApi.encryptPassword(password);
+            await _credentialStore.writeEncryptedPassword(encrypted);
+          }
+
+          AppLogger.I.step('auth.sessionPersisted', outcome: 'succeeded');
+          if (mounted) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('登录成功')));
+            if (widget.reauthenticate) {
+              Navigator.of(context).pop(true);
+            } else {
+              Navigator.of(context).pushReplacementNamed('/');
+            }
+            AppLogger.I.step('auth.pageApplied', outcome: 'succeeded');
+          } else {
+            AppLogger.I.step(
+              'auth.pageApplied',
+              outcome: 'skipped',
+              reason: 'page_disposed',
+            );
+          }
+        },
+      );
     } catch (error) {
       if (mounted) {
         setState(() => _loginError = _loginErrorMessage(error));

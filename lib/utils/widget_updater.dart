@@ -33,12 +33,32 @@ class WidgetUpdater {
   static Future<WidgetUpdateResult> updateTodayWidget({
     String? themeMode,
     String? trigger,
+    String? operationId,
   }) {
+    final logger = AppLogger.I;
+    final parentId = operationId ?? logger.currentTraceId;
     final isIOS = debugIsIOSOverride ?? Platform.isIOS;
-    Future<WidgetUpdateResult> update() => AppLogger.I.runWithTraceIdAsync(
-      AppLogger.I.currentTraceId ?? AppLogger.I.newTraceId(),
-      () => _updateTodayWidget(themeMode: themeMode, trigger: trigger),
-    );
+    Future<WidgetUpdateResult> update() {
+      if (parentId != null) {
+        return logger.runWithTraceIdAsync(
+          parentId,
+          () => _updateTodayWidget(themeMode: themeMode, trigger: trigger),
+        );
+      }
+      return logger.operation(
+        'widget.update',
+        trigger: trigger ?? 'direct_call',
+        body: (operation) async {
+          final result = await _updateTodayWidget(
+            themeMode: themeMode,
+            trigger: trigger,
+          );
+          operation.finish(_outcome(result), reason: _reason(result));
+          return result;
+        },
+      );
+    }
+
     if (!isIOS) return update();
     // Build after earlier deliveries complete so retries cannot overwrite a
     // newer account, logout, customization, or theme snapshot.
@@ -47,63 +67,96 @@ class WidgetUpdater {
     return result;
   }
 
+  static String _outcome(WidgetUpdateResult result) => switch (result) {
+    WidgetUpdateResult.accepted => 'submitted',
+    WidgetUpdateResult.failed => 'failed',
+    WidgetUpdateResult.notSupported => 'skipped',
+  };
+
+  static String _reason(WidgetUpdateResult result) => switch (result) {
+    WidgetUpdateResult.accepted => 'platform_acknowledged',
+    WidgetUpdateResult.failed => 'bridge_failed',
+    WidgetUpdateResult.notSupported => 'unsupported_platform',
+  };
+
   static Future<WidgetUpdateResult> _updateTodayWidget({
     String? themeMode,
     String? trigger,
   }) async {
+    final logger = AppLogger.I;
+    final stepId = logger.newTraceId(bytes: 8);
+    final elapsed = Stopwatch()..start();
+    final fields = {
+      'trigger': trigger,
+      'branch': true,
+      'hasThemeMode': themeMode != null && themeMode.isNotEmpty,
+    };
+    void step(
+      WidgetUpdateResult result, {
+      int? attempt,
+      Object? error,
+      StackTrace? stackTrace,
+    }) => logger.step(
+      'widget.bridge',
+      stepId: stepId,
+      attempt: attempt,
+      durationMs: elapsed.elapsedMilliseconds,
+      outcome: _outcome(result),
+      reason: _reason(result),
+      error: error,
+      stackTrace: stackTrace,
+      fields: fields,
+    );
+
     final isIOS = debugIsIOSOverride ?? Platform.isIOS;
     if (!(debugIsAndroidOverride ?? Platform.isAndroid) && !isIOS) {
+      step(WidgetUpdateResult.notSupported);
       return WidgetUpdateResult.notSupported;
     }
     final arguments = <String, Object?>{
       'themeMode': ?themeMode,
       'trigger': ?trigger,
-      'operationId': ?AppLogger.I.currentTraceId,
+      'operationId': ?logger.currentTraceId,
+      'stepId': stepId,
     };
     final invoke = debugMethodInvoker ?? _invokePlatformMethod;
-    AppLogger.I.info(
-      'WidgetUpdater',
-      'widget update started',
-      fields: {'stage': 'widget_bridge', 'trigger': trigger},
+    logger.step(
+      'widget.bridge',
+      stepId: stepId,
+      outcome: 'started',
+      fields: fields,
     );
-
+    Object? firstFailure;
     for (var attempt = 1; attempt <= 2; attempt++) {
       try {
+        arguments['attempt'] = attempt;
         if (isIOS) {
           arguments['snapshotJson'] = await WidgetSnapshot.encode(
             themeMode: themeMode,
           );
         }
         await invoke('updateTodayWidget', arguments);
-        AppLogger.I.info(
-          'WidgetUpdater',
-          'widget update completed',
-          fields: {
-            'stage': 'widget_bridge',
-            'outcome': 'succeeded',
-            'trigger': trigger,
-          },
-        );
+        step(WidgetUpdateResult.accepted, attempt: attempt);
+        if (firstFailure != null) {
+          logger.recoverStep(firstFailure, attempt: attempt);
+        }
         return WidgetUpdateResult.accepted;
       } catch (error, stackTrace) {
-        final isFinalAttempt = attempt == 2;
-        final log = isFinalAttempt ? AppLogger.I.error : AppLogger.I.warn;
-        log(
-          'WidgetUpdater',
-          isFinalAttempt
-              ? 'widget bridge failed after retry'
-              : 'widget bridge failed; retrying',
+        step(
+          WidgetUpdateResult.failed,
+          attempt: attempt,
           error: error,
           stackTrace: stackTrace,
-          fields: {
-            'attempt': attempt,
-            'trigger': trigger ?? '',
-            'hasThemeMode': themeMode != null && themeMode.isNotEmpty,
-            'stage': 'widget_bridge',
-            'outcome': isFinalAttempt ? 'failed' : 'retrying',
-          },
         );
-        if (isFinalAttempt) return WidgetUpdateResult.failed;
+        if (attempt == 2) return WidgetUpdateResult.failed;
+        firstFailure = error;
+        logger.step(
+          'widget.bridgeRetry',
+          stepId: stepId,
+          attempt: attempt,
+          outcome: 'scheduled',
+          fields: {'backoff_ms': _retryDelay.inMilliseconds},
+        );
         final delay = debugDelay;
         if (delay == null) {
           await Future<void>.delayed(_retryDelay);

@@ -64,16 +64,13 @@ class CqutWidgetBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             result.success(event != null && CqutDiagnostics.persist(source, event))
           }
           "snapshot" -> result.success(CqutDiagnostics.snapshot())
+          "snapshotFiles" -> try { result.success(CqutDiagnostics.snapshotFiles()) } catch (error: Exception) { result.error("SNAPSHOT_FAILED", error.message, null) }
+          "writeBatch" -> { val events = call.argument<List<Map<String, Any?>>>("events") ?: emptyList(); val source = call.argument<String>("source") ?: "foreground"; result.success(CqutDiagnostics.persistBatch(source, events)) }
           "stats" -> result.success(CqutDiagnostics.stats())
           "clear" -> result.success(CqutDiagnostics.clear())
           "prune" -> result.success(CqutDiagnostics.prune())
-          "publishExport" -> result.success(CqutDiagnostics.publishExport(
-            call.argument<String>("fileName") ?: throw IllegalArgumentException("fileName is required"),
-            call.argument<String>("content") ?: throw IllegalArgumentException("content is required"),
-          ))
-          "exportStats" -> result.success(CqutDiagnostics.exportStats())
-          "pruneExports" -> result.success(CqutDiagnostics.pruneExports())
-          "clearExports" -> result.success(CqutDiagnostics.clearExports())
+          "publishExport" -> result.success(CqutDiagnostics.publishExport(call.argument<String>("path") ?: throw IllegalArgumentException("path required")))
+          "deviceModel" -> result.success("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
           else -> result.notImplemented()
         }
       } catch (error: Exception) { result.error("DIAGNOSTIC_IO", error.message, null) }
@@ -101,11 +98,16 @@ class CqutWidgetBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
       }
 
-      CqutDiagnostics.withOperation("widget_bridge", call.argument<String>("operationId")) {
-        dispatch(WidgetBridgeDispatchPlans.from(themeMode, trigger))
+      CqutDiagnostics.withWidgetStep(call.argument<String>("stepId"), call.argument<Int>("attempt")) {
+        CqutDiagnostics.withOperation("widget_bridge", call.argument<String>("operationId")) {
+          dispatch(WidgetBridgeDispatchPlans.from(themeMode, trigger))
+        }
       }
       result.success(null)
     } catch (error: RuntimeException) {
+      CqutDiagnostics.withWidgetStep(call.argument<String>("stepId"), call.argument<Int>("attempt")) {
+        CqutDiagnostics.step("widget.nativeFailed", "failed", call.argument<String>("operationId"), "bridge_failed")
+      }
       Log.e(TAG, "widget update bridge failed", error)
       result.error("WIDGET_UPDATE_FAILED", error.message, null)
     }
@@ -118,6 +120,9 @@ class CqutWidgetBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
   }
 
   private fun dispatch(plan: WidgetBridgeDispatchPlan) {
+    val (stepId, attempt) = CqutDiagnostics.currentWidgetStep()
+    fun Intent.withDiagnostics(): Intent = putExtra("diagnosticOperationId", CqutDiagnostics.operationId())
+      .putExtra("diagnosticStepId", stepId).putExtra("diagnosticAttempt", attempt ?: 0)
     val receiver =
       ComponentName(
         applicationContext.packageName,
@@ -125,7 +130,7 @@ class CqutWidgetBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
       )
     if (isReceiverAvailable(receiver)) {
       applicationContext.sendBroadcast(
-        Intent(plan.primaryAction).setComponent(receiver).putExtra("diagnosticOperationId", CqutDiagnostics.operationId()),
+        Intent(plan.primaryAction).setComponent(receiver).withDiagnostics(),
       )
       return
     }
@@ -133,7 +138,7 @@ class CqutWidgetBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     Log.w(TAG, "central widget receiver unavailable; using provider fallback")
     for (target in plan.fallbackTargets) {
       applicationContext.sendBroadcast(
-        Intent(target.action).putExtra("diagnosticOperationId", CqutDiagnostics.operationId()).setComponent(
+        Intent(target.action).withDiagnostics().setComponent(
           ComponentName(applicationContext.packageName, target.receiverClassName),
         ),
       )

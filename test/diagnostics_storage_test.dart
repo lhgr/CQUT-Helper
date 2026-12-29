@@ -5,125 +5,88 @@ import 'package:cqut_helper/utils/diagnostics_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  final now = DateTime.utc(2026, 10, 15, 12);
   late Directory directory;
-
-  Map<String, Object?> event(String id, {DateTime? at}) => {
+  var now = DateTime.utc(2026, 10, 15, 12);
+  Map<String, Object?> event(String id, {DateTime? at, String text = ''}) => {
+    'v': 6,
+    'ts': (at ?? now).toIso8601String(),
     'eventId': id,
-    'timestamp': (at ?? now).toIso8601String(),
-    'level': 'error',
-    'kind': 'error',
+    'message': text,
   };
-
   setUp(() async {
-    directory = await Directory.systemTemp.createTemp('cqut-storage-worker-');
+    directory = await Directory.systemTemp.createTemp('cqut-storage-');
   });
-
   tearDown(() async {
     await directory.delete(recursive: true);
   });
 
   test(
-    'snapshot stays between queued writes while worker reads files',
+    'snapshot is stable while later writes continue across sources',
     () async {
-      // This test exercises queue boundaries, not day rotation. Match the
-      // filesystem's real local write date used by FileDiagnosticStorage.
-      final writeTime = DateTime.now();
-      final storage = FileDiagnosticStorage(
+      final first = FileDiagnosticStorage(
         directory,
         'foreground',
-        now: () => writeTime,
+        now: () => now,
       );
-      await storage.initialize();
-      final before = storage.write(event('before', at: writeTime));
-      final snapshot = storage.snapshot();
-      final after = storage.write(event('after', at: writeTime));
-      await before;
-      expect((await snapshot).map((row) => row['eventId']), ['before']);
-      await after;
-      expect((await storage.snapshot()).map((row) => row['eventId']), [
+      final second = FileDiagnosticStorage(
+        directory,
+        'background',
+        now: () => now,
+      );
+      await first.initialize();
+      await first.write(event('before'));
+      final snapshot = await second.snapshotFiles();
+      await first.write(event('after'));
+      expect(snapshot.files.length, 1);
+      expect(await snapshot.files.single.readAsString(), contains('before'));
+      expect(
+        await snapshot.files.single.readAsString(),
+        isNot(contains('after')),
+      );
+      await snapshot.release();
+      expect(await snapshot.directory.exists(), isFalse);
+      expect((await first.snapshot()).map((e) => e['eventId']), [
         'before',
         'after',
       ]);
     },
   );
 
-  test(
-    'snapshot includes foreground and background writers in one directory',
-    () async {
-      final foreground = FileDiagnosticStorage(
-        directory,
-        'foreground',
-        now: () => now,
-      );
-      final background = FileDiagnosticStorage(
-        directory,
-        'background',
-        now: () => now,
-      );
-      await foreground.initialize();
-      await Future.wait([
-        foreground.write(event('foreground')),
-        background.write(event('background')),
-      ]);
-      expect(
-        (await foreground.snapshot()).map((row) => row['eventId']).toSet(),
-        {'foreground', 'background'},
-      );
-    },
-  );
-
-  test('snapshot skips bad JSON records and expired timestamps individually', () async {
+  test('retention removes expired rows from a mixed segment', () async {
     final storage = FileDiagnosticStorage(
       directory,
       'foreground',
       now: () => now,
     );
     await storage.initialize();
-    await storage.write(event('valid'));
-    final file = File('${directory.path}/foreground-0.jsonl');
+    await storage.write(event('fresh'));
+    final file = (await directory.list().where((e) => e is File).first) as File;
     await file.writeAsString(
-      '{incomplete\n'
-      '[]\n'
-      '${jsonEncode(event('expired', at: now.subtract(const Duration(days: 4))))}\n'
-      '${jsonEncode(event('later-valid'))}\n',
+      '${jsonEncode(event('expired', at: now.subtract(const Duration(days: 8))))}\n',
       mode: FileMode.append,
     );
-    expect((await storage.snapshot()).map((row) => row['eventId']), [
-      'valid',
-      'later-valid',
-    ]);
+    now = now.add(const Duration(days: 1));
+    await storage.prune();
+    expect((await storage.snapshot()).map((e) => e['eventId']), ['fresh']);
   });
 
   test(
-    'Android snapshot decodes JSON and maps while ignoring one corrupt row',
+    'shared capacity rotates oldest segments and preserves complete records',
     () async {
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(AndroidDiagnosticStorage.channel, (
-        call,
-      ) async {
-        expect(call.method, 'snapshot');
-        return [
-          jsonEncode(event('json')),
-          '{incomplete',
-          event('map'),
-          ['not-a-record'],
-        ];
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(
-          AndroidDiagnosticStorage.channel,
-          null,
-        ),
+      final storage = FileDiagnosticStorage(
+        directory,
+        'foreground',
+        now: () => now,
       );
-      expect(
-        (await AndroidDiagnosticStorage(
-          'foreground',
-        ).snapshot()).map((row) => row['eventId']),
-        ['json', 'map'],
-      );
+      await storage.initialize();
+      final text = '课' * 4000;
+      await storage.writeBatch([
+        for (var i = 0; i < 1800; i++) event('$i', text: text),
+      ]);
+      expect(await storage.bytes(), lessThanOrEqualTo(diagnosticTotalBytes));
+      final rows = await storage.snapshot();
+      expect(rows.first['eventId'], isNot('0'));
+      expect(rows.last['eventId'], '1799');
     },
   );
 }

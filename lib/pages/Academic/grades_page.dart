@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cqut_helper/api/jwxt/grades_api.dart';
 import 'package:cqut_helper/manager/academic_query_session.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
+import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -35,7 +36,9 @@ class _GradesPageState extends State<GradesPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadScope(_year, _term, '', latest: true));
+    unawaited(
+      _loadScope(_year, _term, '', latest: true, trigger: 'page_opened'),
+    );
   }
 
   @override
@@ -59,6 +62,7 @@ class _GradesPageState extends State<GradesPage> {
             filters: filters,
             latest: latest,
           ),
+          name: 'gradesRequest',
         );
   }
 
@@ -68,7 +72,23 @@ class _GradesPageState extends State<GradesPage> {
     String courseTrack, {
     bool latest = false,
     bool force = false,
-  }) async {
+    String trigger = 'filters_changed',
+  }) => AppLogger.I.operation(
+    'academic.grades',
+    trigger: trigger,
+    fields: {'latest': latest, 'forced': force},
+    body: (operation) =>
+        _loadGrades(year, term, courseTrack, latest, force, operation),
+  );
+
+  Future<void> _loadGrades(
+    String year,
+    String term,
+    String courseTrack,
+    bool latest,
+    bool force,
+    DiagnosticOperation operation,
+  ) async {
     final generation = ++_requestGeneration;
     final filters = (year: year, term: term, courseTrack: courseTrack);
     final cacheKey = filters;
@@ -86,11 +106,24 @@ class _GradesPageState extends State<GradesPage> {
         _resultScope = cacheKey;
       }
     });
-    if (cached != null) return;
+    if (cached != null) {
+      operation.finish(
+        'succeeded',
+        reason: 'cache_hit',
+        fields: {'source': 'memory', 'count': cached.records.length},
+      );
+      return;
+    }
 
     try {
       final result = await _fetch(year, term, courseTrack, latest: latest);
-      if (!mounted || generation != _requestGeneration) return;
+      if (!mounted || generation != _requestGeneration) {
+        operation.finish(
+          'skipped',
+          reason: mounted ? 'selection_changed' : 'page_disposed',
+        );
+        return;
+      }
       final effectiveFilters = (
         year: result.selectedYear.isEmpty ? year : result.selectedYear,
         term: result.selectedTerm.isEmpty ? term : result.selectedTerm,
@@ -107,7 +140,17 @@ class _GradesPageState extends State<GradesPage> {
         }
         _error = null;
       });
-    } catch (error) {
+      operation.finish(
+        'succeeded',
+        fields: {'source': 'network', 'count': result.records.length},
+      );
+    } catch (error, stackTrace) {
+      operation.finish(
+        'failed',
+        error: error,
+        stackTrace: stackTrace,
+        fields: {'error_shown': mounted && generation == _requestGeneration},
+      );
       if (!mounted || generation != _requestGeneration) return;
       setState(() => _error = error);
     } finally {
@@ -125,6 +168,7 @@ class _GradesPageState extends State<GradesPage> {
       _courseTrack,
       latest: _latestScope,
       force: true,
+      trigger: 'manual',
     );
   }
 

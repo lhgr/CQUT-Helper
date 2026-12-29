@@ -10,9 +10,9 @@ import 'package:cqut_helper/utils/schedule_fingerprint_utils.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:dio/dio.dart';
 
-class _ScheduleCredentialsUnavailable implements Exception {
-  _ScheduleCredentialsUnavailable(this.message);
-  final String message;
+class ScheduleCredentialsUnavailable implements Exception {
+  const ScheduleCredentialsUnavailable(this.message, this.reason);
+  final String message, reason;
   @override
   String toString() => 'Exception: $message';
 }
@@ -169,7 +169,14 @@ class ScheduleWeekLoader {
     _syncAccount(prefs);
 
     final userId = _userId;
-    if (userId == null || userId.isEmpty) return null;
+    if (userId == null || userId.isEmpty) {
+      AppLogger.I.step(
+        'schedule.cacheRead',
+        outcome: 'skipped',
+        reason: 'not_signed_in',
+      );
+      return null;
+    }
     _hydrateCurrentAnchorFromPreferences(prefs, userId);
 
     final scope = _scopeVersion;
@@ -179,7 +186,22 @@ class ScheduleWeekLoader {
       yearTerm: yearTerm,
       waitForSideEffects: false,
     );
-    return await _isCurrentAccount(scope, userId) ? data : null;
+    final current = await _isCurrentAccount(scope, userId);
+    AppLogger.I.step(
+      'schedule.cacheRead',
+      outcome: current && data != null ? 'succeeded' : 'skipped',
+      reason: !current
+          ? 'account_changed'
+          : data == null
+          ? 'cache_miss'
+          : null,
+      fields: {
+        'data_source': 'disk_cache',
+        'week': data?.weekNum ?? weekNum,
+        'term': data?.yearTerm ?? yearTerm,
+      },
+    );
+    return current ? data : null;
   }
 
   void _hydrateCurrentAnchorFromPreferences(
@@ -241,59 +263,59 @@ class ScheduleWeekLoader {
     if (select) selectWeek(weekNum, yearTerm);
     final selection = _selectionVersion;
     final scope = _scopeVersion;
-    return AppLogger.I.runWithTraceIdAsync(
-      AppLogger.I.currentTraceId ?? AppLogger.I.newTraceId(),
-      () async {
-        final elapsed = Stopwatch()..start();
-        try {
-          final data = await _loadFromNetwork(
-            weekNum: weekNum,
-            yearTerm: yearTerm,
-            persistLastViewed: persistLastViewed,
-            updateWidgetPins: updateWidgetPins,
-            selection: selection,
-            scope: scope,
-            waitForSideEffects: waitForSideEffects,
-            refreshReminders: refreshReminders,
-          );
-          AppLogger.I.logOperationOutcome(
-            'ScheduleWeekLoader',
-            'week load finished',
-            outcome: 'succeeded',
-            fields: {
-              'stage': 'load_week',
-              'trigger': trigger,
-              'data_source': 'network',
-              'network_outcome': 'succeeded',
-              'week': weekNum,
-              'term': yearTerm,
-              'duration_ms': elapsed.elapsedMilliseconds,
-            },
-          );
-          return data;
-        } catch (error, stackTrace) {
-          if (error is! _ScheduleCredentialsUnavailable &&
-              !(error is DioException &&
-                  error.type == DioExceptionType.cancel)) {
-            AppLogger.I.logOperationOutcome(
-              'ScheduleWeekLoader',
-              'week load failed',
-              outcome: 'failed',
-              error: error,
-              stackTrace: stackTrace,
-              fields: {
-                'stage': 'load_week',
-                'trigger': trigger,
-                'duration_ms': elapsed.elapsedMilliseconds,
-                'week': weekNum,
-                'term': yearTerm,
-              },
-            );
-          }
-          rethrow;
-        }
-      },
-    );
+    final logger = AppLogger.I;
+    Future<ScheduleData> load(DiagnosticOperation? operation) async {
+      final elapsed = Stopwatch()..start();
+      try {
+        final data = await _loadFromNetwork(
+          weekNum: weekNum,
+          yearTerm: yearTerm,
+          persistLastViewed: persistLastViewed,
+          updateWidgetPins: updateWidgetPins,
+          selection: selection,
+          scope: scope,
+          waitForSideEffects: waitForSideEffects,
+          refreshReminders: refreshReminders,
+        );
+        logger.step(
+          'schedule.networkLoad',
+          outcome: 'succeeded',
+          durationMs: elapsed.elapsedMilliseconds,
+          fields: {
+            'trigger': trigger,
+            'data_source': 'network',
+            'week': data.weekNum,
+            'term': data.yearTerm,
+            'count': data.eventList?.length ?? 0,
+          },
+        );
+        return data;
+      } on ScheduleCredentialsUnavailable catch (error) {
+        logger.step(
+          'schedule.networkLoad',
+          outcome: 'skipped',
+          reason: error.reason,
+        );
+        operation?.finish('skipped', reason: error.reason);
+        rethrow;
+      } catch (error, stackTrace) {
+        final cancelled =
+            error is DioException && error.type == DioExceptionType.cancel;
+        logger.step(
+          'schedule.networkLoad',
+          outcome: cancelled ? 'cancelled' : 'failed',
+          reason: cancelled ? 'request_cancelled' : null,
+          error: cancelled ? null : error,
+          stackTrace: stackTrace,
+          durationMs: elapsed.elapsedMilliseconds,
+          fields: {'trigger': trigger, 'week': weekNum, 'term': yearTerm},
+        );
+        rethrow;
+      }
+    }
+
+    if (logger.currentTraceId != null) return load(null);
+    return logger.operation('schedule.load', trigger: trigger, body: load);
   }
 
   Future<ScheduleData> _loadFromNetwork({
@@ -332,28 +354,14 @@ class ScheduleWeekLoader {
     }
 
     if (_userId == null || _userId!.isEmpty) {
-      AppLogger.I.info(
-        'ScheduleWeekLoader',
-        'schedule load skipped while signed out',
-        fields: const {
-          'stage': 'validate_credentials',
-          'outcome': 'skip_not_logged_in',
-        },
-      );
-      throw _ScheduleCredentialsUnavailable('未登录');
+      throw const ScheduleCredentialsUnavailable('未登录', 'not_signed_in');
     }
     if (_encryptedPassword == null || _encryptedPassword!.isEmpty) {
-      AppLogger.I.info(
-        'ScheduleWeekLoader',
-        'schedule load requires credentials',
-        fields: const {
-          'stage': 'validate_credentials',
-          'outcome': 'skip_missing_credentials',
-        },
+      throw const ScheduleCredentialsUnavailable(
+        '凭证已过期，请重新登录',
+        'missing_credentials',
       );
-      throw _ScheduleCredentialsUnavailable('凭证已过期，请重新登录');
     }
-
     final shouldPinWidget =
         updateWidgetPins ||
         ((weekNum == null || weekNum.trim().isEmpty) &&
@@ -460,7 +468,14 @@ class ScheduleWeekLoader {
     _syncAccount(prefs);
     if (updateLastViewed) selectWeek(weekNum, yearTerm);
     final term = getCurrentTerm();
-    if (term != null && term != yearTerm.trim()) return false;
+    if (term != null && term != yearTerm.trim()) {
+      AppLogger.I.step(
+        'schedule.weekRead',
+        outcome: 'skipped',
+        reason: 'term_changed',
+      );
+      return false;
+    }
     final scope = _scopeVersion;
     final account = _userId;
     final selection = _selectionVersion;
@@ -475,28 +490,30 @@ class ScheduleWeekLoader {
       refreshReminders,
     ].join('|');
     final existing = _weekLoadRequests[requestKey];
+    if (existing != null) {
+      AppLogger.I.step(
+        'schedule.weekJoined',
+        outcome: 'started',
+        fields: {'week': weekNum, 'term': yearTerm},
+      );
+    }
     final request =
         existing ??
-        AppLogger.I.runWithTraceIdAsync(
-          AppLogger.I.currentTraceId ?? AppLogger.I.newTraceId(),
-          () => _ensureWeekLoadedInternal(
-            weekNum,
-            yearTerm,
-            forceRefresh: forceRefresh,
-            updateLastViewed: updateLastViewed,
-            scope: scope,
-            account: account,
-            selection: selection,
-            refreshReminders: refreshReminders,
-          ),
+        _ensureWeekLoadedInternal(
+          weekNum,
+          yearTerm,
+          forceRefresh: forceRefresh,
+          updateLastViewed: updateLastViewed,
+          scope: scope,
+          account: account,
+          selection: selection,
+          refreshReminders: refreshReminders,
         );
     _weekLoadRequests[requestKey] = request;
     try {
       final result = await request;
       final error = result.error;
       if (error != null && rethrowOnFailure) {
-        // A shared request explicitly supplies the same cause to every waiter.
-        AppLogger.I.linkFailure(error, error);
         Error.throwWithStackTrace(
           error,
           result.stackTrace ?? StackTrace.current,
@@ -526,6 +543,15 @@ class ScheduleWeekLoader {
     if (!forceRefresh) {
       final existing = cache[wInt];
       if (existing != null && existing.yearTerm == yearTerm) {
+        AppLogger.I.step(
+          'schedule.cacheRead',
+          outcome: 'succeeded',
+          fields: {
+            'data_source': 'memory_cache',
+            'week': weekNum,
+            'term': yearTerm,
+          },
+        );
         if (updateLastViewed) {
           await _persistSelection(existing, selection, scope, account);
         }
@@ -534,6 +560,11 @@ class ScheduleWeekLoader {
 
       final cached = await loadFromCache(weekNum: weekNum, yearTerm: yearTerm);
       if (!await _isCurrentAccount(scope, account)) {
+        AppLogger.I.step(
+          'schedule.weekRead',
+          outcome: 'skipped',
+          reason: 'account_changed',
+        );
         return _WeekLoadResult.failure(
           StateError('课表请求已取消'),
           StackTrace.current,
@@ -560,6 +591,11 @@ class ScheduleWeekLoader {
         refreshReminders: refreshReminders,
       );
       if (!await _isCurrentAccount(scope, account)) {
+        AppLogger.I.step(
+          'schedule.weekRead',
+          outcome: 'skipped',
+          reason: 'account_changed',
+        );
         return _WeekLoadResult.failure(
           StateError('课表请求已取消'),
           StackTrace.current,
@@ -604,7 +640,7 @@ class ScheduleWeekLoader {
       }
       return const _WeekLoadResult.success();
     } catch (e, st) {
-      if (e is _ScheduleCredentialsUnavailable ||
+      if (e is ScheduleCredentialsUnavailable ||
           (e is DioException && e.type == DioExceptionType.cancel)) {
         AppLogger.I.info(
           'ScheduleController',

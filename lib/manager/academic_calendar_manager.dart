@@ -6,6 +6,7 @@ import 'package:cqut_helper/api/schedule/schedule_api.dart';
 import 'package:cqut_helper/manager/course_reminder_scheduler.dart';
 import 'package:cqut_helper/model/academic_calendar_model.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/utils/widget_updater.dart';
 import 'package:flutter/foundation.dart';
@@ -131,17 +132,30 @@ class AcademicCalendarManager extends ChangeNotifier {
     String yearTerm, {
     bool manual = true,
     String trigger = 'calendar_manual',
+  }) => _refresh(_term(yearTerm), manual: manual, trigger: trigger);
+
+  Future<AcademicCalendarSyncResult> _refresh(
+    String term, {
+    required bool manual,
+    required String trigger,
   }) {
-    final term = _term(yearTerm);
     final existing = _inFlight[term];
     if (existing != null) {
       if (manual) _manualRefreshTerms.add(term);
+      AppLogger.I.step(
+        'calendar.networkRefresh',
+        outcome: 'skipped',
+        reason: 'request_in_flight',
+      );
       return existing;
     }
     if (manual) _manualRefreshTerms.add(term);
-    final future = AppLogger.I.runWithTraceIdAsync(
-      AppLogger.I.currentTraceId ?? AppLogger.I.newTraceId(),
-      () => _refreshOperation(term, manual: manual, trigger: trigger),
+    final future = _traceRefresh(
+      'calendar.refresh',
+      term,
+      manual: manual,
+      trigger: trigger,
+      action: () => _refreshOperation(term, manual: manual),
     );
     _inFlight[term] = future;
     future.whenComplete(() {
@@ -156,18 +170,59 @@ class AcademicCalendarManager extends ChangeNotifier {
   Future<AcademicCalendarSyncResult> refreshIfDue(
     String yearTerm, {
     String trigger = 'calendar_automatic',
-  }) => AppLogger.I.runWithTraceIdAsync(
-    AppLogger.I.currentTraceId ?? AppLogger.I.newTraceId(),
-    () => _refreshIfDue(yearTerm, trigger: trigger),
+  }) {
+    final term = _term(yearTerm);
+    return _traceRefresh(
+      'calendar.checkFreshness',
+      term,
+      manual: false,
+      trigger: trigger,
+      action: () => _refreshIfDue(term, trigger: trigger),
+    );
+  }
+
+  Future<AcademicCalendarSyncResult> _traceRefresh(
+    String name,
+    String term, {
+    required bool manual,
+    required String trigger,
+    required Future<AcademicCalendarSyncResult> Function() action,
+  }) => traceDiagnosticWork(
+    name,
+    trigger: trigger,
+    fields: {'term': term, 'manual': manual, 'branch': true},
+    body: (operation) async {
+      final result = await action();
+      operation.finish(
+        result.error != null
+            ? 'failed'
+            : result.reason == 'fresh_cache'
+            ? 'skipped'
+            : 'succeeded',
+        reason: result.reason,
+        error: result.error,
+        stackTrace: result.errorStackTrace,
+        fields: {
+          'term': term,
+          'data_source': result.cacheUsed ? 'cache' : result.source,
+          'network_outcome': result.networkOutcome,
+          'network_attempted': result.networkAttempted,
+          'cache_available': result.cacheAvailable,
+          'cache_used': result.cacheUsed,
+          'cache_age_ms': result.cacheAgeMs,
+          'failed_stage': ?result.failedStage,
+          'updated': result.updated,
+        },
+      );
+      return result;
+    },
   );
 
   Future<AcademicCalendarSyncResult> _refreshIfDue(
-    String yearTerm, {
+    String term, {
     required String trigger,
   }) async {
-    final elapsed = Stopwatch()..start();
-    final term = _term(yearTerm);
-    if (term.isEmpty) return refresh(term, manual: false, trigger: trigger);
+    if (term.isEmpty) return _refresh(term, manual: false, trigger: trigger);
     final prefs = await SharedPreferences.getInstance();
     final lastCheck = prefs.getInt(_checkedAtKey(term));
     if (lastCheck != null &&
@@ -185,26 +240,6 @@ class AcademicCalendarManager extends ChangeNotifier {
           lastSuccessfulAt: _readSuccessAt(prefs, term),
         ),
       );
-      AppLogger.I.logOperationOutcome(
-        'AcademicCalendar',
-        'calendar refresh uses fresh cache',
-        outcome: 'skipped',
-        fields: {
-          'stage': 'calendar_refresh',
-          'trigger': trigger,
-          'term': term,
-          'reason': 'fresh_cache',
-          'source': 'cache',
-          'data_source': 'cache',
-          'network_outcome': 'not_attempted',
-          'network_attempted': false,
-          'cache_available': true,
-          'cache_used': true,
-          'cache_age_ms': _cacheAgeMs(prefs, term),
-          'duration_ms': elapsed.elapsedMilliseconds,
-          'stage_durations_ms': {'load_cache': elapsed.elapsedMilliseconds},
-        },
-      );
       return AcademicCalendarSyncResult(
         updated: false,
         notModified: false,
@@ -216,7 +251,7 @@ class AcademicCalendarManager extends ChangeNotifier {
         cacheAvailable: true,
       );
     }
-    return refresh(term, manual: false, trigger: trigger);
+    return _refresh(term, manual: false, trigger: trigger);
   }
 
   /// Starts a non-blocking first check for the term currently selected by the
@@ -233,6 +268,12 @@ class AcademicCalendarManager extends ChangeNotifier {
                 .trim();
       if (term.isNotEmpty) {
         await refreshIfDue(term, trigger: 'app_bootstrap');
+      } else {
+        AppLogger.I.step(
+          'calendar.initialize',
+          outcome: 'skipped',
+          reason: 'missing_term',
+        );
       }
     } catch (error, stackTrace) {
       AppLogger.I.warn(
@@ -247,56 +288,25 @@ class AcademicCalendarManager extends ChangeNotifier {
   Future<AcademicCalendarSyncResult> _refreshOperation(
     String term, {
     required bool manual,
-    required String trigger,
   }) async {
-    final elapsed = Stopwatch()..start();
     final stages = <String, int>{};
-    AcademicCalendarSyncResult? result;
-    StackTrace? failureStack;
     try {
       if (term.isEmpty) throw const FormatException('缺少当前学期');
-      result = await _refreshInternal(
-        term,
-        manual: manual,
-        stages: stages,
-        trigger: trigger,
-      );
-      return result;
+      return await _refreshInternal(term, manual: manual, stages: stages);
     } catch (error, stackTrace) {
-      failureStack = stackTrace;
-      result = AcademicCalendarSyncResult(
+      return AcademicCalendarSyncResult(
         updated: false,
         notModified: false,
         error: error,
+        errorStackTrace: stackTrace,
         source: 'none',
         reason: term.isEmpty ? 'missing_term' : 'initialization_failed',
         failedStage: term.isEmpty ? 'validate_term' : 'load_cache',
       );
-      return result;
     } finally {
-      AppLogger.I.logOperationOutcome(
-        'AcademicCalendar',
-        'calendar refresh finished',
-        outcome: result?.error == null ? 'succeeded' : 'failed',
-        error: result?.error,
-        stackTrace: result?.errorStackTrace ?? failureStack,
-        fields: {
-          'stage': 'calendar_refresh',
-          'trigger': trigger,
-          'term': term,
-          'reason': result?.reason ?? 'unhandled_failure',
-          'source': result?.source ?? 'none',
-          'data_source': result?.source ?? 'none',
-          'network_outcome': result?.networkOutcome ?? 'not_attempted',
-          'network_attempted': result?.networkAttempted ?? false,
-          'cache_available': result?.cacheAvailable ?? false,
-          'cache_used': result?.cacheUsed ?? false,
-          'cache_age_ms': result?.cacheAgeMs,
-          if (result?.failedStage != null) 'failed_stage': result!.failedStage,
-          'updated': result?.updated ?? false,
-          'duration_ms': elapsed.elapsedMilliseconds,
-          'stage_durations_ms': stages,
-        },
+      AppLogger.I.step(
+        'calendar.timing',
+        fields: {'stage_durations_ms': stages},
       );
     }
   }
@@ -305,7 +315,6 @@ class AcademicCalendarManager extends ChangeNotifier {
     String term, {
     required bool manual,
     required Map<String, int> stages,
-    required String trigger,
   }) async {
     final clock = Stopwatch()..start();
     var stage = 'load_cache';
@@ -354,6 +363,11 @@ class AcademicCalendarManager extends ChangeNotifier {
             lastSuccessfulAt: now,
           ),
         );
+        AppLogger.I.step(
+          'calendar.dataApplied',
+          outcome: 'succeeded',
+          fields: const {'source': 'cache', 'changed': false},
+        );
         return AcademicCalendarSyncResult(
           updated: false,
           notModified: true,
@@ -388,6 +402,15 @@ class AcademicCalendarManager extends ChangeNotifier {
       );
       final revisionChanged = old?.revision != snapshot.revision;
       if (revisionChanged) epoch.value++;
+      AppLogger.I.step(
+        'calendar.dataApplied',
+        outcome: 'succeeded',
+        fields: {
+          'source': 'network',
+          'changed': revisionChanged,
+          'day_count': changedDayCount,
+        },
+      );
       enterStage('calendar_effects');
       try {
         if (old != null &&
@@ -401,6 +424,11 @@ class AcademicCalendarManager extends ChangeNotifier {
                 : '当前学期校历已更新',
             payload: LocalNotifications.payloadScheduleUpdate,
           );
+          AppLogger.I.step(
+            'calendar.changeNotification',
+            outcome: 'succeeded',
+            fields: const {'branch': true},
+          );
         }
         final userId = (prefs.getString('account') ?? '').trim();
         if (userId.isNotEmpty && revisionChanged) {
@@ -410,20 +438,20 @@ class AcademicCalendarManager extends ChangeNotifier {
               yearTerm: term,
               calendar: snapshot,
             );
+            AppLogger.I.step(
+              'calendar.widgetProjection',
+              outcome: 'succeeded',
+              fields: const {'branch': true},
+            );
           } catch (projectionError, projectionStackTrace) {
             // Calendar persistence remains successful even if the optional
             // native-widget projection cannot be rebuilt from schedule cache.
-            AppLogger.I.logOperationOutcome(
-              'AcademicCalendar',
-              'widget calendar projection rebuild failed',
+            AppLogger.I.step(
+              'calendar.widgetProjection',
               outcome: 'failed',
               error: projectionError,
               stackTrace: projectionStackTrace,
-              fields: {
-                'term': term,
-                'stage': 'widget_calendar_projection',
-                'trigger': trigger,
-              },
+              fields: {'term': term, 'branch': true},
             );
           }
           await WidgetUpdater.updateTodayWidget(
@@ -433,20 +461,25 @@ class AcademicCalendarManager extends ChangeNotifier {
             userId,
             calendar: snapshot,
           );
+          AppLogger.I.step(
+            'calendar.remindersRescheduled',
+            outcome: 'succeeded',
+            fields: const {'branch': true},
+          );
+        } else {
+          AppLogger.I.step(
+            'calendar.postSyncEffects',
+            outcome: 'skipped',
+            reason: userId.isEmpty ? 'no_account' : 'no_change',
+          );
         }
       } catch (error, stackTrace) {
-        AppLogger.I.logOperationOutcome(
-          'AcademicCalendar',
-          'calendar post-sync effect failed',
+        AppLogger.I.step(
+          'calendar.postSyncEffects',
           outcome: 'failed',
           error: error,
           stackTrace: stackTrace,
-          fields: {
-            'stage': 'calendar_effects',
-            'term': term,
-            'calendar_committed': true,
-            'trigger': trigger,
-          },
+          fields: {'term': term, 'calendar_committed': true, 'branch': true},
         );
       }
       return AcademicCalendarSyncResult(

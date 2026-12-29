@@ -6,8 +6,15 @@ import android.content.Intent
 
 class WidgetAutoRefreshReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    WidgetNativeLog.withOperation("widget_broadcast", intent.getStringExtra("diagnosticOperationId")) {
-      receive(context, intent)
+    com.dawndrizzle.wing.cqut.widgetbridge.CqutDiagnostics.withWidgetStep(
+      intent.getStringExtra("diagnosticStepId"), intent.getIntExtra("diagnosticAttempt", 0).takeIf { it > 0 },
+    ) {
+      WidgetNativeLog.withOperation("widget_broadcast", intent.getStringExtra("diagnosticOperationId")) {
+        try { receive(context, intent) } catch (error: RuntimeException) {
+          com.dawndrizzle.wing.cqut.widgetbridge.CqutDiagnostics.step("widget.nativeFailed", "failed", reason = "render_submission_failed")
+          throw error
+        }
+      }
     }
   }
 

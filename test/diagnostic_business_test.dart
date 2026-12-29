@@ -90,6 +90,9 @@ void main() {
     return storage.snapshot();
   }
 
+  Map<String, Object?> fields(Map<String, Object?> event) =>
+      event['fields'] as Map<String, Object?>;
+
   test(
     'direct notice queries are logged without exposing account credentials',
     () async {
@@ -115,10 +118,16 @@ void main() {
       expect(calls, 2);
       expect(jsonEncode(rows), isNot(contains('private-password')));
       expect(jsonEncode(rows), isNot(contains('private-account')));
+      final outcome = rows.singleWhere((row) => row['name'] == 'notice.query');
+      expect(outcome['outcome'], 'succeeded');
+      expect(fields(outcome)['count'], 0);
       expect(
-        logger.recent.where((event) => event.message == '请求开始'),
-        isNotEmpty,
+        rows.where((row) => row['name'] == 'request.started'),
+        hasLength(2),
       );
+      expect(rows.map((row) => row['operationId']).toSet(), {
+        outcome['operationId'],
+      });
     },
   );
 
@@ -134,16 +143,26 @@ void main() {
         baseUrl: 'https://custom.example.test:8443',
       );
       final response = await api.fetch(yearTerm: '2026-2027-1');
-      expect(await records(), isEmpty);
+      final pending = await records();
+      expect(
+        pending.where((row) => row['name'] == 'request.validated'),
+        isEmpty,
+      );
+      final transport = pending.singleWhere(
+        (row) => row['name'] == 'request.transport',
+      );
+      expect(transport['outcome'], 'received');
       api.recordValidatedNotModified(response);
       final rows = await records();
-      final success = rows.single;
-      expect(success['kind'], 'operation_outcome');
+      final success = rows.singleWhere(
+        (row) => row['name'] == 'request.validated',
+      );
+      expect(success['kind'], 'request');
+      expect(success['outcome'], 'succeeded');
       expect(success['operationId'], response.operationId);
       final fields = success['fields'] as Map;
       expect(fields['origin'], 'https://custom.example.test:8443');
       expect(fields['route'], '/api/calendar/term-overrides');
-      expect(fields['network_validated'], isTrue);
       expect(fields['status_code'], 304);
     },
   );
@@ -170,13 +189,14 @@ void main() {
       throwsFormatException,
     );
     final rows = await records();
-    expect(rows.where((row) => row['kind'] == 'incident'), hasLength(1));
-    expect(
-      rows.where(
-        (row) => (row['fields'] as Map?)?['network_validated'] == true,
-      ),
-      isEmpty,
+    final validation = rows.singleWhere(
+      (row) => row['name'] == 'request.validated',
     );
+    expect(validation['outcome'], 'failed');
+    final terminal = rows.singleWhere(
+      (row) => row['kind'] == 'operation' && row['outcome'] == 'failed',
+    );
+    expect(terminal['causeEventId'], validation['eventId']);
   });
 
   test(
@@ -194,10 +214,10 @@ void main() {
       );
 
       final rows = await records();
-      final root = rows.singleWhere((row) => row['kind'] == 'incident');
-      expect(root['stage'], 'login');
+      final root = rows.singleWhere((row) => row['kind'] == 'error');
+      expect(root['name'], 'AuthApi.login');
       expect(root['reason'], contains('账号或密码错误'));
-      expect(root['stackTrace'], isNotEmpty);
+      expect(fields(root)['stackTrace'], isNotEmpty);
       expect(root['operationId'], isNotEmpty);
       expect(jsonEncode(rows), isNot(contains('private-credential')));
       expect(jsonEncode(rows), isNot(contains('private-account')));
@@ -215,17 +235,19 @@ void main() {
     );
 
     final rows = await records();
-    final root = rows.singleWhere((row) => row['kind'] == 'incident');
-    final outcome = rows.singleWhere((row) => row['kind'] == 'derived');
-    expect(root['stage'], 'response_decode');
-    expect(root['stackTrace'], contains('ScheduleData.fromJson'));
-    expect(outcome['stage'], 'load_schedule');
-    expect(outcome['rootEventId'], root['eventId']);
+    final root = rows.singleWhere(
+      (row) => row['name'] == 'ScheduleApi.response_decode',
+    );
+    final outcome = rows.singleWhere(
+      (row) => row['kind'] == 'operation' && row['outcome'] == 'failed',
+    );
+    expect(fields(root)['stackTrace'], contains('ScheduleData.fromJson'));
+    expect(outcome['name'], 'ScheduleApi.load_schedule');
     expect(outcome['causeEventId'], root['eventId']);
     expect(outcome['operationId'], root['operationId']);
     expect(outcome['reason'], isNull);
-    expect(outcome['errorCategory'], isNull);
-    expect(outcome['stackTrace'], anyOf(isNull, isEmpty));
+    expect(fields(outcome)['errorCategory'], isNull);
+    expect(fields(outcome)['stackTrace'], isNull);
   });
 
   test(
@@ -242,10 +264,12 @@ void main() {
       );
 
       final rows = await records();
-      final root = rows.singleWhere((row) => row['kind'] == 'incident');
-      expect(root['stage'], 'cache_write');
-      expect(root['errorType'], 'FormatException');
-      expect(root['stackTrace'], contains('canonicalizeAndValidate'));
+      final root = rows.singleWhere(
+        (row) => row['kind'] == 'operation' && row['outcome'] == 'failed',
+      );
+      expect(root['name'], 'ScheduleCache.cache_write');
+      expect(fields(root)['errorType'], 'FormatException');
+      expect(fields(root)['stackTrace'], contains('canonicalizeAndValidate'));
       expect(jsonEncode(rows), isNot(contains('private-course-payload')));
     },
   );
@@ -270,17 +294,33 @@ void main() {
     );
 
     final rows = await records();
-    final root = rows.singleWhere((row) => row['kind'] == 'incident');
-    expect(root['errorType'], 'DioException');
-    expect(root['stackTrace'], isEmpty);
-    expect(rows.where((row) => row['kind'] == 'derived'), isEmpty);
+    final failures = rows.where(
+      (row) => row['name'] == 'request.transport' && row['outcome'] == 'failed',
+    );
+    expect(failures, isNotEmpty);
+    for (final failure in failures) {
+      expect(fields(failure)['errorType'], 'DioException');
+      expect(fields(failure)['stackTrace'], contains('DioMixin.request'));
+      expect(failure['reason'], contains('DioException(receiveTimeout)'));
+    }
+    final operation = rows.singleWhere(
+      (row) => row['kind'] == 'operation' && row['outcome'] == 'failed',
+    );
+    expect(
+      failures.map((row) => row['eventId']),
+      contains(operation['causeEventId']),
+    );
     expect(jsonEncode(rows), isNot(contains('private-credential')));
   });
 
   test(
-    'disabled notice queries do not create a session or diagnostics',
+    'disabled notice queries record the skip without opening a session',
     () async {
-      final api = NoticeApi(accessEnabled: () async => false);
+      final api = NoticeApi(
+        accessEnabled: () async => false,
+        sessionFactory: () =>
+            throw StateError('disabled query opened a session'),
+      );
       await expectLater(
         api.fetchTermScheduleNotices(
           username: 'private-account',
@@ -289,7 +329,13 @@ void main() {
         ),
         throwsA(isA<NoticeApiForbiddenException>()),
       );
-      expect(await records(), isEmpty);
+      final rows = await records();
+      final outcome = rows.singleWhere(
+        (row) => row['name'] == 'notice.fetch' && row['outcome'] != 'started',
+      );
+      expect(outcome['outcome'], 'skipped');
+      expect(outcome['reason'], 'query_disabled');
+      expect(rows.where((row) => row['kind'] == 'request'), isEmpty);
     },
   );
 
@@ -302,11 +348,30 @@ void main() {
       throwsA(isA<DioException>()),
     );
     final rows = await records();
-    final root = rows.singleWhere((row) => row['kind'] == 'incident');
-    final attempt = rows.singleWhere((row) => row['kind'] == 'attempt');
-    expect((root['fields'] as Map)['status_code'], 403);
-    expect((attempt['fields'] as Map)['status_code'], 403);
-    expect(attempt['rootEventId'], root['eventId']);
-    expect(attempt['operationId'], root['operationId']);
+    final root = rows.singleWhere((row) => row['name'] == 'request.transport');
+    final started = rows.singleWhere((row) => row['name'] == 'request.started');
+    expect(root['outcome'], 'failed');
+    expect(fields(root)['status_code'], 403);
+    expect(root['requestId'], started['requestId']);
   });
+
+  test(
+    'password recovery requests keep the route and redact the ticket',
+    () async {
+      ApiClient().dio.httpClientAdapter = _ResponseAdapter(
+        (_) => {'code': 200},
+      );
+      const route = '/ump/common/login/forgetPassword/checkAuthCode';
+      await ApiClient().dio.post(
+        'https://school.example.test$route/test-reset-ticket',
+        queryParameters: {'authCode': '12345678'},
+      );
+      final rows = await records();
+      final text = jsonEncode(rows);
+      expect(rows, isNotEmpty);
+      expect(text, contains(route));
+      expect(text, isNot(contains('test-reset-ticket')));
+      expect(text, isNot(contains('12345678')));
+    },
+  );
 }

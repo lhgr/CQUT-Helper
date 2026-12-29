@@ -18,12 +18,38 @@ class ScheduleUpdateManager {
   Future<List<ScheduleWeekChange>> checkForUpdates(
     ScheduleData currentData, {
     String trigger = 'foreground_manual',
-  }) => AppLogger.I.runWithTraceIdAsync(
-    AppLogger.I.currentTraceId ?? AppLogger.I.newTraceId(),
-    () async {
+  }) => AppLogger.I.operation(
+    'schedule.checkNotices',
+    trigger: trigger,
+    body: (operation) async {
+      if (_checkInFlight) {
+        operation.finish('skipped', reason: 'already_running');
+        return const <ScheduleWeekChange>[];
+      }
       final result = await _checkForUpdatesInternal(
         currentData,
         runType: trigger,
+      );
+      operation.finish(
+        result.hadFailures
+            ? 'failed'
+            : result.skipReason != null || result.apiClosed
+            ? 'skipped'
+            : 'succeeded',
+        reason:
+            result.skipReason ??
+            (result.apiClosed
+                ? 'api_closed'
+                : result.hadFailures
+                ? 'refresh_failed'
+                : result.changes.isEmpty
+                ? 'no_changes'
+                : null),
+        fields: {
+          'changedNotices': result.changedNotices,
+          'affectedWeeks': result.affectedWeeks,
+          'failureDelta': result.failureDelta,
+        },
       );
       return result.changes;
     },
@@ -33,19 +59,6 @@ class ScheduleUpdateManager {
     ScheduleData currentData, {
     required String runType,
   }) async {
-    if (_checkInFlight) {
-      AppLogger.I.logOperationOutcome(
-        'ScheduleUpdate',
-        'notice check skipped',
-        outcome: 'skipped',
-        fields: {
-          'stage': 'schedule_update',
-          'trigger': runType,
-          'reason': 'already_running',
-        },
-      );
-      return const ScheduleUpdateRunResult.empty();
-    }
     _checkInFlight = true;
     final startAt = DateTime.now();
     var failuresBefore = 0;

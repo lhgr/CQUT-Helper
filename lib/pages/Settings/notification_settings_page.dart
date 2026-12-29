@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:cqut_helper/manager/course_reminder_scheduler.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/utils/course_reminder_mode.dart';
 import 'package:cqut_helper/utils/android_background_restrictions.dart';
 import 'package:cqut_helper/widgets/app_select_field.dart';
@@ -47,6 +48,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
   bool _permissionRefreshInProgress = false;
   CourseAutoMode? _pendingCourseAutoMode;
   String? _pendingPermissionKind;
+  String? _pendingCourseModeOperationId;
 
   CourseReminderPermissionStatus? get _currentPermissions =>
       _permissionStatusLoadFailed ? null : _permissionStatus;
@@ -67,7 +69,12 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshPermissionStatus();
+    if (state != AppLifecycleState.resumed) return;
+    if (_pendingCourseModeOperationId case final operationId?) {
+      AppLogger.I.runWithTraceIdAsync(operationId, _refreshPermissionStatus);
+    } else {
+      _refreshPermissionStatus();
+    }
   }
 
   Future<void> _load() async {
@@ -119,7 +126,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
       final pendingMode = _pendingCourseAutoMode;
       if (pendingMode != null) {
         if (status == null) {
-          _clearPendingCourseAutoMode('无法读取系统授权状态，课程模式未更改；可以重试。');
+          _clearPendingCourseAutoMode(
+            '无法读取系统授权状态，课程模式未更改；可以重试。',
+            reason: 'permission_status_unavailable',
+          );
           return;
         }
         await _continuePendingCourseAutoMode(pendingMode, status);
@@ -210,23 +220,32 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     CourseReminderPermissionStatus status,
   ) async {
     if (!status.supported) {
-      _clearPendingCourseAutoMode('此设备不支持课程勿扰与静音，设置未更改。');
+      _clearPendingCourseAutoMode(
+        '此设备不支持课程勿扰与静音，设置未更改。',
+        reason: 'unsupported',
+      );
       return;
     }
     final missingKind = _missingCourseModePermission(status);
     if (missingKind == null) {
+      final operationId = _pendingCourseModeOperationId;
       _pendingCourseAutoMode = null;
       _pendingPermissionKind = null;
+      _pendingCourseModeOperationId = null;
       try {
         await _applyCourseAutoMode(requestedMode);
       } catch (error, stackTrace) {
-        _showFailure(
+        AppLogger.I.step(
+          'settings.courseModeApplied',
+          operationId: operationId,
+          outcome: 'failed',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        _showMessage(
           _courseAutoMode == requestedMode
               ? '上课勿扰与静音已保存，但课程提醒计划未能更新。'
               : '课程模式未能应用，原设置未更改。',
-          error,
-          stackTrace,
-          action: 'apply course auto mode failed',
         );
       } finally {
         if (mounted) setState(() => _working = false);
@@ -235,15 +254,38 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     }
     final previousKind = _pendingPermissionKind;
     if (previousKind != null && !_permissionGranted(status, previousKind)) {
-      _clearPendingCourseAutoMode('系统授权未完成，课程模式保持原设置；可以重试。');
+      _clearPendingCourseAutoMode(
+        '系统授权未完成，课程模式保持原设置；可以重试。',
+        reason: 'permission_not_granted',
+      );
       return;
     }
     _pendingPermissionKind = missingKind;
-    if (await _openCourseModePermission(missingKind)) return;
-    _clearPendingCourseAutoMode('系统授权流程已取消，课程模式保持原设置；可以重试。');
+    if (await _openCourseModePermission(missingKind)) {
+      AppLogger.I.step(
+        'settings.permissionRequested',
+        operationId: _pendingCourseModeOperationId,
+        outcome: 'submitted',
+        fields: {'permission': missingKind},
+      );
+      return;
+    }
+    _clearPendingCourseAutoMode(
+      '系统授权流程已取消，课程模式保持原设置；可以重试。',
+      reason: 'permission_cancelled',
+    );
   }
 
-  void _clearPendingCourseAutoMode(String message) {
+  void _clearPendingCourseAutoMode(String message, {required String reason}) {
+    if (_pendingCourseModeOperationId case final operationId?) {
+      AppLogger.I.step(
+        'settings.courseModeApplied',
+        operationId: operationId,
+        outcome: 'skipped',
+        reason: reason,
+      );
+    }
+    _pendingCourseModeOperationId = null;
     _pendingCourseAutoMode = null;
     _pendingPermissionKind = null;
     if (mounted) setState(() => _working = false);
@@ -261,13 +303,18 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     Object error,
     StackTrace stackTrace, {
     required String action,
+    DiagnosticOperation? operation,
   }) {
-    AppLogger.I.logOperationFailure(
-      'NotificationSettings',
-      action,
-      error: error,
-      stackTrace: stackTrace,
-    );
+    if (operation == null) {
+      AppLogger.I.logOperationFailure(
+        'NotificationSettings',
+        action,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } else {
+      operation.finish('failed', error: error, stackTrace: stackTrace);
+    }
     _showMessage(message);
   }
 
@@ -307,8 +354,21 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     });
   }
 
-  Future<void> _toggleReminders(bool value) async {
-    if (_working) return;
+  Future<void> _toggleReminders(bool value) => traceDiagnosticWork(
+    'settings.remindersEnabled',
+    trigger: 'manual',
+    fields: {'enabled': value},
+    body: (operation) => _setRemindersEnabled(value, operation),
+  );
+
+  Future<void> _setRemindersEnabled(
+    bool value,
+    DiagnosticOperation operation,
+  ) async {
+    if (_working) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return;
+    }
     setState(() => _working = true);
     try {
       final saved = await CourseReminderSettings.setEnabled(
@@ -317,6 +377,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         manager: _manager,
         requestPermissions: true,
       );
+      if (!saved) operation.finish('skipped', reason: 'permission_not_granted');
       if (!mounted) return;
       setState(() => _showRequiredPermissions = !saved);
       if (!saved) _showMessage('请完成所需授权后再开启课前提醒');
@@ -326,6 +387,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         error,
         stackTrace,
         action: 'save reminder setting failed',
+        operation: operation,
       );
     } finally {
       if (mounted) {
@@ -348,8 +410,21 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     await _saveReminderChoice(value);
   }
 
-  Future<void> _saveReminderChoice(int value) async {
-    if (_working) return;
+  Future<void> _saveReminderChoice(int value) => traceDiagnosticWork(
+    'settings.reminderTime',
+    trigger: 'manual',
+    fields: {'minutes_before': value},
+    body: (operation) => _applyReminderChoice(value, operation),
+  );
+
+  Future<void> _applyReminderChoice(
+    int value,
+    DiagnosticOperation operation,
+  ) async {
+    if (_working) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return;
+    }
     final atStart = value == 0;
     final minutes = atStart ? _reminderMinutes : value;
     setState(() => _working = true);
@@ -358,13 +433,23 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         reminderMinutes: minutes,
         reminderAtStart: atStart,
       );
-      if (!mounted) return;
+      AppLogger.I.step('settings.reminderTimeSaved', outcome: 'succeeded');
+      if (!mounted) {
+        AppLogger.I.step(
+          'settings.remindersRescheduled',
+          outcome: 'skipped',
+          reason: 'page_disposed',
+        );
+        return;
+      }
       setState(() {
         _reminderMinutes = minutes;
         _reminderAtStart = atStart;
       });
       await _rescheduleReminders();
+      AppLogger.I.step('settings.remindersRescheduled', outcome: 'succeeded');
     } on ArgumentError {
+      operation.finish('skipped', reason: 'reminder_time_out_of_range');
       _showMessage('提前时间必须在 1 到 120 分钟之间');
     } catch (error, stackTrace) {
       _showFailure(
@@ -372,6 +457,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         error,
         stackTrace,
         action: 'save reminder schedule failed',
+        operation: operation,
       );
     } finally {
       if (mounted) setState(() => _working = false);
@@ -426,8 +512,22 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     return result;
   }
 
-  Future<void> _changeCourseAutoMode(CourseAutoMode value) async {
-    if (_working || _permissionRefreshInProgress) return;
+  Future<void> _changeCourseAutoMode(CourseAutoMode value) =>
+      traceDiagnosticWork(
+        'settings.courseMode',
+        trigger: 'manual',
+        fields: {'mode': value.name},
+        body: (operation) => _requestCourseAutoMode(value, operation),
+      );
+
+  Future<void> _requestCourseAutoMode(
+    CourseAutoMode value,
+    DiagnosticOperation operation,
+  ) async {
+    if (_working || _permissionRefreshInProgress) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return;
+    }
     setState(() => _working = true);
     try {
       if (value == CourseAutoMode.off) {
@@ -436,12 +536,16 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         return;
       }
       final status = await CourseReminderMode.getStatus();
-      if (!mounted) return;
+      if (!mounted) {
+        operation.finish('skipped', reason: 'page_disposed');
+        return;
+      }
       setState(() {
         _permissionStatus = status;
         _permissionStatusLoadFailed = false;
       });
       if (!status.supported) {
+        operation.finish('skipped', reason: 'unsupported');
         _showMessage('此设备不支持课程勿扰与静音，原设置未更改。');
         return;
       }
@@ -452,12 +556,24 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
       }
       _pendingCourseAutoMode = value;
       _pendingPermissionKind = missingKind;
+      _pendingCourseModeOperationId = AppLogger.I.currentTraceId;
       if (!await _openCourseModePermission(missingKind)) {
-        _clearPendingCourseAutoMode('系统授权流程已取消，课程模式保持原设置；可以重试。');
+        operation.finish('cancelled', reason: 'permission_cancelled');
+        _clearPendingCourseAutoMode(
+          '系统授权流程已取消，课程模式保持原设置；可以重试。',
+          reason: 'permission_cancelled',
+        );
+      } else {
+        operation.finish(
+          'submitted',
+          reason: 'permission_confirmation_pending',
+          fields: {'permission': missingKind},
+        );
       }
     } catch (error, stackTrace) {
       _pendingCourseAutoMode = null;
       _pendingPermissionKind = null;
+      _pendingCourseModeOperationId = null;
       _showFailure(
         _courseAutoMode == value
             ? '上课勿扰与静音已保存，但系统设置未能应用。'
@@ -465,6 +581,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         error,
         stackTrace,
         action: 'change course auto mode failed',
+        operation: operation,
       );
     } finally {
       if (mounted && _pendingCourseAutoMode == null) {
@@ -475,9 +592,22 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
 
   Future<void> _applyCourseAutoMode(CourseAutoMode value) async {
     await _persistReminderSettings(courseAutoMode: value);
-    if (!mounted) return;
+    AppLogger.I.step(
+      'settings.courseModeSaved',
+      outcome: 'succeeded',
+      fields: {'mode': value.name},
+    );
+    if (!mounted) {
+      AppLogger.I.step(
+        'settings.courseModeApplied',
+        outcome: 'skipped',
+        reason: 'page_disposed',
+      );
+      return;
+    }
     setState(() => _courseAutoMode = value);
     await _rescheduleReminders();
+    AppLogger.I.step('settings.courseModeApplied', outcome: 'succeeded');
     CourseReminderPermissionStatus? status;
     try {
       status = await CourseReminderMode.getStatus();
@@ -489,14 +619,28 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     });
   }
 
-  Future<void> _openPermissionSettings(String kind) async {
+  Future<void> _openPermissionSettings(String kind) => traceDiagnosticWork(
+    'settings.openPermission',
+    trigger: 'manual',
+    fields: {'permission': kind},
+    body: (operation) => _requestOpenPermission(kind, operation),
+  );
+
+  Future<void> _requestOpenPermission(
+    String kind,
+    DiagnosticOperation operation,
+  ) async {
     try {
       if ((kind == 'dnd' || kind == 'exactAlarm') &&
           !await _confirmCourseModePermission(kind)) {
+        operation.finish('cancelled', reason: 'permission_cancelled');
         return;
       }
       if (!await CourseReminderMode.openSettings(kind)) {
+        operation.finish('failed', reason: 'settings_unavailable');
         _showMessage('无法打开对应的系统设置');
+      } else {
+        operation.finish('submitted', reason: 'system_settings_opened');
       }
     } catch (error, stackTrace) {
       _showFailure(
@@ -504,6 +648,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
         error,
         stackTrace,
         action: 'open permission settings failed',
+        operation: operation,
       );
     }
   }

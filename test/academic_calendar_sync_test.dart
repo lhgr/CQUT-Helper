@@ -55,8 +55,9 @@ void main() {
         final rows = await storage.snapshot();
         final outcome = rows.singleWhere(
           (row) =>
-              row['kind'] == 'operation_outcome' &&
-              row['stage'] == 'calendar_refresh',
+              row['kind'] == 'operation' &&
+              row['name'] == 'calendar.refresh' &&
+              row['outcome'] == 'succeeded',
         );
         expect(outcome['outcome'], 'succeeded');
         expect(outcome['causeEventId'], isNull);
@@ -67,8 +68,12 @@ void main() {
         expect(fields['network_attempted'], isTrue);
         expect(fields['cache_used'], isFalse);
         expect(fields['cache_available'], isFalse);
+        final timing = rows.singleWhere(
+          (row) => row['name'] == 'calendar.timing',
+        );
+        expect(timing['operationId'], outcome['operationId']);
         expect(
-          (fields['stage_durations_ms'] as Map).keys,
+          ((timing['fields'] as Map)['stage_durations_ms'] as Map).keys,
           containsAll([
             'load_cache',
             'fetch_calendar',

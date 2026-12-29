@@ -1,6 +1,8 @@
+import 'dart:io';
+
 import 'package:cqut_helper/manager/cache_cleanup_manager.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
-import 'package:cqut_helper/utils/document_file_service.dart';
+import 'package:cqut_helper/utils/diagnostics_export.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:material_ui/material_ui.dart';
@@ -142,7 +144,7 @@ class _ClearCachePageState extends State<ClearCachePage> {
     setState(() => _exporting = true);
     try {
       final sourcePath = await AppLogger.I.exportLogs();
-      final path = await DocumentFileService.exportFile(path: sourcePath);
+      final path = await DiagnosticExport.deliver(File(sourcePath));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         path == null

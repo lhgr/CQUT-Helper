@@ -33,6 +33,7 @@ object WidgetThemeSyncDispatcher {
         "event=render_dispatched trigger=$trigger mode=${if (fullUpdate) "full" else "partial"}",
       )
       updateWidgets(context, resolution, trigger, fullUpdate)
+      com.dawndrizzle.wing.cqut.widgetbridge.CqutDiagnostics.step("widget.nativeSubmitted", "submitted")
       WidgetNativeLog.info(context, "event=render_submitted at=${System.currentTimeMillis()}")
       WidgetRefreshCoordinator.recordRenderedState(context, renderedState)
       WidgetRefreshCoordinator.ensureScheduled(context, "theme_dispatch:$trigger")

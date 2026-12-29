@@ -22,10 +22,23 @@ final class WidgetBridge {
         return
       }
       do {
-        try WidgetSnapshotStore.write(json)
+        guard var snapshot = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+          throw CocoaError(.fileReadCorruptFile)
+        }
+        snapshot["diagnosticOperationId"] = arguments["operationId"]
+        snapshot["diagnosticStepId"] = arguments["stepId"]
+        snapshot["diagnosticAttempt"] = arguments["attempt"]
+        let data = try JSONSerialization.data(withJSONObject: snapshot)
+        try WidgetSnapshotStore.write(String(decoding: data, as: UTF8.self))
         WidgetCenter.shared.reloadAllTimelines()
+        ClientDiagnostics.shared.step("widget.nativeSubmitted", outcome: "submitted",
+          operationId: arguments["operationId"] as? String, stepId: arguments["stepId"] as? String,
+          attempt: arguments["attempt"] as? Int)
         result(nil)
       } catch {
+        ClientDiagnostics.shared.step("widget.nativeFailed", outcome: "failed",
+          operationId: arguments["operationId"] as? String, stepId: arguments["stepId"] as? String,
+          attempt: arguments["attempt"] as? Int, reason: "snapshot_write_failed")
         result(FlutterError(code: "widget_snapshot_error", message: error.localizedDescription, details: nil))
       }
     }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cqut_helper/model/class_schedule_model.dart';
+import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/manager/schedule_update_intents.dart';
 import 'package:cqut_helper/pages/ClassSchedule/ClassSchedule.dart';
 import 'package:cqut_helper/pages/ClassSchedule/controllers/schedule_controller.dart';
@@ -10,6 +11,7 @@ import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_app_bar.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_page_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 ScheduleData _week(String number, {String term = 'term'}) {
@@ -411,4 +413,87 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('refresh logs comparison and what the selected page applies', (
+    tester,
+  ) async {
+    PackageInfo.setMockInitialValues(
+      appName: 'CQUT',
+      packageName: 'cqut_helper',
+      version: '1.0.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
+    final logger = AppLogger.I;
+    await logger.dispose();
+    await logger.init(enableFile: false, enableConsole: false);
+    addTearDown(logger.dispose);
+
+    final controller = _Controller();
+    await open(tester, controller);
+    expect(
+      logger.recent.any(
+        (event) =>
+            event.tag == 'schedule.pageApplied' &&
+            event.fields?['data_source'] == 'disk_cache',
+      ),
+      isTrue,
+    );
+    bar(tester).onRefresh();
+    await tester.pump();
+    pages(tester).onPageChanged(1);
+    await tester.pump();
+    controller.weeks['2']!.complete(true);
+    await tester.pump();
+    bar(tester).onRefresh();
+    await tester.pump();
+
+    controller.requests.first.complete(_week('1'));
+    await tester.pump();
+    controller.requests.last.complete(_week('2'));
+    await tester.pump();
+    await tester.pump();
+    expect(bar(tester).currentScheduleData?.weekNum, '2');
+
+    final events = logger.recent;
+    final finishes = events
+        .where(
+          (event) =>
+              event.tag == 'schedule.refresh' &&
+              event.fields?['outcome'] != 'started',
+        )
+        .toList();
+    expect(finishes.map((event) => event.fields?['outcome']), [
+      'skipped',
+      'succeeded',
+    ]);
+    final firstId = finishes.first.fields?['trace_id'];
+    final secondId = finishes.last.fields?['trace_id'];
+    expect(firstId, isNot(secondId));
+    expect(
+      events
+          .singleWhere(
+            (event) =>
+                event.tag == 'schedule.pageApplied' &&
+                event.fields?['trace_id'] == firstId,
+          )
+          .fields?['reason'],
+      'selection_changed',
+    );
+    final current = events.where(
+      (event) => event.fields?['trace_id'] == secondId,
+    );
+    expect(
+      current
+          .singleWhere((event) => event.tag == 'schedule.dataCompared')
+          .fields?['changed'],
+      isFalse,
+    );
+    expect(
+      current
+          .singleWhere((event) => event.tag == 'schedule.pageApplied')
+          .fields?['outcome'],
+      'succeeded',
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
 }

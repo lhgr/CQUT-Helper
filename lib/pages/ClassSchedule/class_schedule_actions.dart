@@ -13,35 +13,53 @@ extension _ClassScheduleActions on _ClassscheduleViewState {
     final targetWeek = _weekList![index];
     final currentTerm = _currentScheduleData?.yearTerm ?? _currentTerm;
 
-    final wInt = int.tryParse(targetWeek) ?? 0;
     if (currentTerm == null) return;
-    if (userChangedWeek) {
-      _cancelLocation();
-      _viewGeneration++;
-      _controller.selectWeek(targetWeek, currentTerm);
-    }
-    final cachedWeek = _weekCache[wInt];
-    _setState(() {
-      _currentWeekIndex = index;
-      _loading = false;
-      _error = null;
-      if (cachedWeek != null) _currentScheduleData = cachedWeek;
-    });
-    if (cachedWeek != null) {
-      unawaited(_controller.rememberSelection(cachedWeek));
-      _schedulePrefetch(cachedWeek);
-      final calendar = _academicCalendar;
-      if (calendar != null) {
-        unawaited(_ensureCalendarSourceWeeks(calendar, cachedWeek));
-      }
-    } else {
-      _ensureWeekLoaded(targetWeek, currentTerm);
-    }
+    unawaited(
+      AppLogger.I.operation(
+        'schedule.weekSelected',
+        trigger: 'week_selected',
+        fields: {'week': targetWeek, 'term': currentTerm},
+        body: (operation) async {
+          final wInt = int.tryParse(targetWeek) ?? 0;
+          if (userChangedWeek) {
+            _cancelLocation();
+            _viewGeneration++;
+            _controller.selectWeek(targetWeek, currentTerm);
+          }
+          final cachedWeek = _weekCache[wInt];
+          _setState(() {
+            _currentWeekIndex = index;
+            _loading = false;
+            _error = null;
+            if (cachedWeek != null) _currentScheduleData = cachedWeek;
+          });
+          if (cachedWeek != null) {
+            AppLogger.I.step(
+              'schedule.pageApplied',
+              outcome: 'succeeded',
+              fields: {
+                'data_source': 'memory_cache',
+                'week': targetWeek,
+                'term': currentTerm,
+              },
+            );
+            unawaited(_controller.rememberSelection(cachedWeek));
+            _schedulePrefetch(cachedWeek);
+            final calendar = _academicCalendar;
+            if (calendar != null) {
+              unawaited(_ensureCalendarSourceWeeks(calendar, cachedWeek));
+            }
+          } else {
+            await _applySelectedWeek(targetWeek, currentTerm, operation);
+          }
+        },
+      ),
+    );
   }
 
   void _changeTerm(String term) {
     _resetDeferredWork();
-    _loadFromNetwork(weekNum: '1', yearTerm: term);
+    _loadFromNetwork(weekNum: '1', yearTerm: term, trigger: 'term_selected');
   }
 
   void _showWeekPickerSheet() {
@@ -117,7 +135,11 @@ extension _ClassScheduleActions on _ClassscheduleViewState {
       weeks: _availableWeekNumbers,
     );
     if (!mounted) return;
-    await _loadFromNetwork(weekNum: currentWeek, yearTerm: term);
+    await _loadFromNetwork(
+      weekNum: currentWeek,
+      yearTerm: term,
+      trigger: 'course_mutation',
+    );
   }
 
   Future<void> _openCustomCourseEditor() async {
@@ -398,7 +420,7 @@ extension _ClassScheduleActions on _ClassscheduleViewState {
   void _returnToCurrentWeek() {
     _followDeviceWeek = true;
     if (_actualCurrentWeekStr == null) {
-      _loadFromNetwork();
+      _loadFromNetwork(trigger: 'return_to_current_week');
       return;
     }
 
@@ -406,12 +428,20 @@ extension _ClassScheduleActions on _ClassscheduleViewState {
     final currentTerm = _currentScheduleData?.yearTerm ?? _currentTerm;
     if (actualTerm != null && currentTerm != actualTerm) {
       _weekCache.clear();
-      _loadFromNetwork(weekNum: _actualCurrentWeekStr, yearTerm: actualTerm);
+      _loadFromNetwork(
+        weekNum: _actualCurrentWeekStr,
+        yearTerm: actualTerm,
+        trigger: 'return_to_current_week',
+      );
       return;
     }
 
     if (_weekList == null) {
-      _loadFromNetwork(weekNum: _actualCurrentWeekStr, yearTerm: actualTerm);
+      _loadFromNetwork(
+        weekNum: _actualCurrentWeekStr,
+        yearTerm: actualTerm,
+        trigger: 'return_to_current_week',
+      );
       return;
     }
 
@@ -428,7 +458,7 @@ extension _ClassScheduleActions on _ClassscheduleViewState {
         pc?.jumpToPage(index);
       }
     } else {
-      _loadFromNetwork();
+      _loadFromNetwork(trigger: 'return_to_current_week');
     }
   }
 

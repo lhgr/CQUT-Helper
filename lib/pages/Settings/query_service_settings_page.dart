@@ -4,6 +4,8 @@ import 'package:cqut_helper/api/notice/notice_api.dart';
 import 'package:cqut_helper/manager/credential_store.dart';
 import 'package:cqut_helper/manager/schedule_settings_manager.dart';
 import 'package:cqut_helper/manager/schedule_update_worker.dart';
+import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/widgets/background_polling_setup_dialog.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
@@ -70,11 +72,20 @@ class _QueryServiceSettingsPageState extends State<QueryServiceSettingsPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(
+    Future<void> Function(DiagnosticOperation operation) action, {
+    required String feature,
+    required bool enabled,
+  }) async {
     if (_working) return;
     setState(() => _working = true);
     try {
-      await action();
+      await traceDiagnosticWork(
+        'settings.queryService',
+        trigger: 'manual',
+        fields: {'feature': feature, 'enabled': enabled},
+        body: action,
+      );
     } catch (_) {
       _showMessage('无法完成设置，请重试');
     } finally {
@@ -93,6 +104,14 @@ class _QueryServiceSettingsPageState extends State<QueryServiceSettingsPage> {
     );
     final current = await ScheduleSettingsManager.loadQueryServiceSettings();
     final noticeChanged = current.canQueryNotices != previous.canQueryNotices;
+    AppLogger.I.step(
+      'settings.queryServiceSaved',
+      outcome: 'succeeded',
+      fields: {
+        'notices': current.canQueryNotices,
+        'exams': current.canQueryExams,
+      },
+    );
     if (mounted) {
       setState(() {
         _settings = current;
@@ -111,21 +130,32 @@ class _QueryServiceSettingsPageState extends State<QueryServiceSettingsPage> {
   Future<void> _syncNoticeWorker() async {
     try {
       await ScheduleUpdateWorker.syncFromPreferences();
-    } catch (_) {
+    } catch (error, stackTrace) {
+      AppLogger.I.step(
+        'settings.noticeWorker',
+        outcome: 'failed',
+        error: error,
+        stackTrace: stackTrace,
+        fields: const {'branch': true},
+      );
       _showMessage('设置已保存。后台任务更新失败，可在“同步与修复”重试。');
     }
   }
 
   Future<void> _toggle(QueryServiceFeature feature, bool enabled) => _run(
-    () async {
+    (operation) async {
       final settings = _settings!;
       final enablingNotices = enabled && feature == QueryServiceFeature.notices;
       if (enablingNotices && LocalNotifications.isSupported) {
         if (!await LocalNotifications.ensurePermission()) {
+          operation.finish('skipped', reason: 'notification_permission_denied');
           _showMessage('请允许系统通知后再开启调课通知增强');
           return;
         }
-        if (!mounted) return;
+        if (!mounted) {
+          operation.finish('skipped', reason: 'page_disposed');
+          return;
+        }
       }
       await _persist(
         noticeEnabled: feature == QueryServiceFeature.notices
@@ -139,6 +169,8 @@ class _QueryServiceSettingsPageState extends State<QueryServiceSettingsPage> {
         await showBackgroundPollingSetupDialog(context);
       }
     },
+    feature: feature.name,
+    enabled: enabled,
   );
 
   Future<void> _testAvailability() async {

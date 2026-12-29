@@ -1,6 +1,6 @@
 import 'package:cqut_helper/api/auth/forget_password_api.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
-import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/diagnostic_operation.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
@@ -89,8 +89,17 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
     return kinds >= 3;
   }
 
-  Future<void> _sendCode() async {
-    if (_isLoading) return;
+  Future<void> _sendCode() => traceDiagnosticWork(
+    'auth.recoverySendCode',
+    trigger: 'manual',
+    body: _sendRecoveryCode,
+  );
+
+  Future<void> _sendRecoveryCode(DiagnosticOperation operation) async {
+    if (_isLoading) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return;
+    }
     final phone = _phoneController.text.trim();
     setState(
       () => _phoneError = phone.isEmpty
@@ -100,6 +109,7 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
           : null,
     );
     if (_phoneError != null) {
+      operation.finish('skipped', reason: 'form_invalid');
       _phoneFocus.requestFocus();
       return;
     }
@@ -120,9 +130,9 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('验证码已发送')));
     } catch (e, stackTrace) {
-      AppLogger.I.logOperationFailure(
-        'ForgetPassword',
-        'send verification code failed',
+      operation.finish(
+        'failed',
+        reason: 'send_code_failed',
         error: e,
         stackTrace: stackTrace,
       );
@@ -133,10 +143,20 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
     }
   }
 
-  Future<void> _verifyCode() async {
-    if (_isLoading) return;
+  Future<void> _verifyCode() => traceDiagnosticWork(
+    'auth.recoveryVerifyCode',
+    trigger: 'manual',
+    body: _verifyRecoveryCode,
+  );
+
+  Future<void> _verifyRecoveryCode(DiagnosticOperation operation) async {
+    if (_isLoading) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return;
+    }
     final ticket = _ticket;
     if (ticket == null || ticket.isEmpty) {
+      operation.finish('skipped', reason: 'verification_not_started');
       _showError('请先发送验证码');
       return;
     }
@@ -149,6 +169,7 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
           : null,
     );
     if (_codeError != null) {
+      operation.finish('skipped', reason: 'form_invalid');
       _codeFocus.requestFocus();
       return;
     }
@@ -166,9 +187,9 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('验证码验证成功')));
     } catch (e, stackTrace) {
-      AppLogger.I.logOperationFailure(
-        'ForgetPassword',
-        'verify code failed',
+      operation.finish(
+        'failed',
+        reason: 'verify_code_failed',
         error: e,
         stackTrace: stackTrace,
       );
@@ -179,10 +200,20 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
     }
   }
 
-  Future<void> _resetPassword() async {
-    if (_isLoading) return;
+  Future<void> _resetPassword() => traceDiagnosticWork(
+    'auth.recoveryResetPassword',
+    trigger: 'manual',
+    body: _applyRecoveryPassword,
+  );
+
+  Future<void> _applyRecoveryPassword(DiagnosticOperation operation) async {
+    if (_isLoading) {
+      operation.finish('skipped', reason: 'request_in_flight');
+      return;
+    }
     final ticket = _ticket;
     if (ticket == null || ticket.isEmpty) {
+      operation.finish('skipped', reason: 'verification_not_started');
       _showError('请先发送验证码');
       return;
     }
@@ -201,6 +232,7 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
           : null;
     });
     if (_passwordError != null || _confirmError != null) {
+      operation.finish('skipped', reason: 'form_invalid');
       (_passwordError != null ? _passwordFocus : _confirmFocus).requestFocus();
       return;
     }
@@ -216,9 +248,9 @@ class _ForgetPasswordPageState extends State<ForgetPasswordPage> {
           .showSnackBar(SnackBar(content: Text('密码已重置，请用新密码登录')));
       Navigator.of(context).pop();
     } catch (e, stackTrace) {
-      AppLogger.I.logOperationFailure(
-        'ForgetPassword',
-        'reset password failed',
+      operation.finish(
+        'failed',
+        reason: 'reset_password_failed',
         error: e,
         stackTrace: stackTrace,
       );

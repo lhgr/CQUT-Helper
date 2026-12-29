@@ -52,6 +52,7 @@ dependencies:
   path_provider: ^2.1.6
   image_picker: ^1.1.2
   image: ^4.9.1
+  archive: 4.2.0
   path: ^1.9.1
   sqflite: ^2.4.3
   timezone: ^0.11.1

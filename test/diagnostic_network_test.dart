@@ -3,16 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:cqut_helper/api/notice/notice_api.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/diagnostic_error.dart';
 import 'package:cqut_helper/utils/diagnostics_storage.dart';
 import 'package:cqut_helper/utils/retry_utils.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-
-import 'support/fake_jwxt_session.dart';
 
 class _RetryOnceAdapter implements HttpClientAdapter {
   _RetryOnceAdapter({this.failuresBeforeSuccess = 1});
@@ -285,455 +281,289 @@ void main() {
     },
   );
 
-  test('actual retry helper retains only final successful requests', () async {
-    final temporary = await Directory.systemTemp.createTemp(
-      'cqut-network-diagnostics-',
-    );
-    final logger = AppLogger.I;
-    final storage = FileDiagnosticStorage(
-      Directory('${temporary.path}/records'),
+  final logger = AppLogger.I;
+  late Directory root;
+  late FileDiagnosticStorage storage;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('cqut-network-diagnostics');
+    storage = FileDiagnosticStorage(
+      Directory('${root.path}/records'),
       'foreground',
     );
     await logger.init(
       enableConsole: false,
       storage: storage,
-      exportDirectory: Directory('${temporary.path}/exports'),
+      exportDirectory: Directory('${root.path}/exports'),
     );
-
-    final firstAdapter = _RetryOnceAdapter();
-    final secondAdapter = _RetryOnceAdapter();
-    final firstDio = Dio(BaseOptions(baseUrl: 'https://example.test'))
-      ..httpClientAdapter = firstAdapter;
-    final secondDio = Dio(BaseOptions(baseUrl: 'https://example.test'))
-      ..httpClientAdapter = secondAdapter;
-    logger.attachToDio(firstDio, tag: 'NetworkFirst');
-    logger.attachToDio(secondDio, tag: 'NetworkSecond');
-
-    Future<Response<Map<String, dynamic>>> request(Dio dio, String path) =>
-        retryWithExponentialBackoff<Response<Map<String, dynamic>>>(
-          () => dio.get<Map<String, dynamic>>(
-            path,
-            queryParameters: {'token': 'private-query-token'},
-          ),
-          maxAttempts: 2,
-          initialDelay: const Duration(milliseconds: 7),
-          jitterMs: 0,
-        );
-
-    try {
-      await logger.runWithTraceIdAsync('network-operation', () async {
-        await Future.wait([
-          request(firstDio, '/same-endpoint'),
-          request(secondDio, '/same-endpoint'),
-        ]);
-      });
-      await logger.flush();
-      final rows = await storage.snapshot();
-      final failures = rows.where((row) => row['kind'] == 'incident').toList();
-      final recoveries = rows
-          .where((row) => row['kind'] == 'recovery')
-          .toList();
-
-      expect(firstAdapter.attempts, 2);
-      expect(secondAdapter.attempts, 2);
-      expect(failures, isEmpty);
-      expect(recoveries, isEmpty);
-      expect(rows, hasLength(2));
-      expect(rows.every((row) => row['kind'] == 'operation_outcome'), isTrue);
-      expect(rows.every((row) => row['outcome'] == 'succeeded'), isTrue);
-
-      final starts = logger.recent
-          .where((event) => event.message == '请求开始')
-          .toList();
-      expect(starts, hasLength(4));
-      expect(starts.map((event) => event.fields?['attempt']).toSet(), {1, 2});
-      expect(starts.map((event) => event.fields?['max_attempts']).toSet(), {2});
-      expect(starts.map((event) => event.fields?['trace_id']).toSet(), {
-        'network-operation',
-      });
-      expect(
-        starts.map((event) => event.fields?['request_id']).toSet(),
-        hasLength(4),
-      );
-      expect(jsonEncode(rows), isNot(contains('private-query-token')));
-      final decisions = rows
-          .where((row) => row['kind'] == 'retry_decision')
-          .toList();
-      expect(decisions, isEmpty);
-      expect(rows.where((row) => row['stage'] == 'retry_wait'), isEmpty);
-      expect(
-        starts.map((event) => event.fields?['retry_group_id']).toSet(),
-        hasLength(2),
-      );
-    } finally {
-      await logger.dispose();
-      await temporary.delete(recursive: true);
-    }
   });
 
-  test('same endpoint retry slots follow request start order despite reversed responses', () async {
-    final temporary = await Directory.systemTemp.createTemp(
-      'cqut-network-reordered-',
-    );
-    final logger = AppLogger.I;
-    final storage = FileDiagnosticStorage(
-      Directory('${temporary.path}/records'),
-      'foreground',
-    );
-    await logger.init(
-      enableConsole: false,
-      storage: storage,
-      exportDirectory: Directory('${temporary.path}/exports'),
-    );
-    final adapter = _ReorderedPairAdapter();
-    final dio = Dio(
-      BaseOptions(baseUrl: 'https://example.test', validateStatus: (_) => true),
-    )..httpClientAdapter = adapter;
-    logger.attachToDio(dio, tag: 'NetworkReordered');
-    try {
-      await logger.runWithTraceIdAsync(
-        'reordered-operation',
-        () => logger.runWithRetryGroup(() async {
-          for (var attempt = 1; attempt <= 2; attempt++) {
-            await runWithDiagnosticContext(
-              attempt: attempt,
-              maxAttempts: 2,
-              action: () async {
-                final a = dio.get<String>(
-                  '/same-endpoint',
-                  options: Options(extra: {'test_request': 'a'}),
-                );
-                final b = dio.get<String>(
-                  '/same-endpoint',
-                  options: Options(extra: {'test_request': 'b'}),
-                );
-                await adapter.waitForPair(attempt);
-                if (attempt == 1) {
-                  adapter.complete(attempt, 'b');
-                  await b;
-                  adapter.complete(attempt, 'a');
-                  await a;
-                } else {
-                  adapter.complete(attempt, 'a');
-                  await a;
-                  adapter.complete(attempt, 'b');
-                  await b;
-                }
-              },
-            );
-          }
-        }),
-      );
-      await logger.flush();
-      final rows = await storage.snapshot();
-      final attempts = rows.where((row) => row['kind'] == 'attempt').toList();
-      final incidents = rows.where((row) => row['kind'] == 'incident').toList();
-      final recoveries = rows
-          .where((row) => row['kind'] == 'recovery')
-          .toList();
-      expect(attempts, isEmpty);
-      expect(recoveries, isEmpty);
-      expect(incidents, hasLength(1));
-      final failed = incidents.single;
-      expect(failed['outcome'], 'failed');
-      expect(failed['attempts'], 2);
-      expect(failed.containsKey('firstAttemptEventId'), isFalse);
-      expect(failed.containsKey('lastAttemptEventId'), isFalse);
-      expect(
-        ((failed['fields'] as Map)['response_headers'] as Map)['x-request-id'],
-        'b-2',
-      );
-      final success = rows.singleWhere(
-        (row) => row['kind'] == 'operation_outcome',
-      );
-      expect((success['fields'] as Map)['attempts'], 2);
-    } finally {
-      await logger.dispose();
-      await temporary.delete(recursive: true);
-    }
+  tearDown(() async {
+    await logger.dispose();
+    await root.delete(recursive: true);
   });
 
-  test('exhausted retries retain one terminal network summary', () async {
-    final temporary = await Directory.systemTemp.createTemp(
-      'cqut-network-exhaustion-',
-    );
-    final logger = AppLogger.I;
-    final storage = FileDiagnosticStorage(
-      Directory('${temporary.path}/records'),
-      'foreground',
-    );
-    await logger.init(
-      enableConsole: false,
-      storage: storage,
-      exportDirectory: Directory('${temporary.path}/exports'),
-    );
+  Future<List<Map<String, Object?>>> readRows() async {
+    await logger.flush();
+    return storage.snapshot();
+  }
 
-    final adapter = _RetryOnceAdapter(failuresBeforeSuccess: 3);
-    final dio = Dio(BaseOptions(baseUrl: 'https://example.test'))
-      ..httpClientAdapter = adapter;
-    logger.attachToDio(dio, tag: 'NetworkExhausted');
-    final retryAttempts = <int>[];
-
-    try {
-      Object? caught;
-      try {
-        await retryWithExponentialBackoff(
-          () => dio.get<void>('/fails'),
-          maxAttempts: 3,
-          initialDelay: Duration.zero,
-          jitterMs: 0,
-          onError: (attempt, _) => retryAttempts.add(attempt),
-        );
-      } catch (error) {
-        caught = error;
-      }
-      await logger.flush();
-      final rows = await storage.snapshot();
-      final failures = rows.where((row) => row['kind'] == 'incident').toList();
-      final attempts = rows.where((row) => row['kind'] == 'attempt').toList();
-      final decisions = rows
-          .where((row) => row['kind'] == 'retry_decision')
-          .toList();
-      final recoveries = rows
-          .where((row) => row['kind'] == 'recovery')
-          .toList();
-
-      expect(adapter.attempts, 3);
-      expect(retryAttempts, [1, 2, 3]);
-      expect(caught, same(adapter.errors.last));
-      expect(failures, hasLength(1));
-      expect(failures.single['attempts'], 3);
-      expect(attempts, isEmpty);
-      expect(decisions, isEmpty);
-      expect(rows, hasLength(1));
-      expect(failures.single['stackTrace'], isEmpty);
-      expect((failures.single['fields'] as Map)['retry_count'], 2);
-      expect(recoveries, isEmpty);
-      final operationIds = failures
-          .map((row) => row['operationId'] as String?)
-          .toSet();
-      expect(operationIds, hasLength(1));
-      expect(operationIds.single, isNotEmpty);
-    } finally {
-      await logger.dispose();
-      await temporary.delete(recursive: true);
-    }
-  });
+  Dio networking(HttpClientAdapter adapter) {
+    final dio = Dio()..httpClientAdapter = adapter;
+    logger.attachToDio(dio);
+    addTearDown(() => dio.close(force: true));
+    return dio;
+  }
 
   test(
-    'retry rejection retains one summary without changing callbacks or error',
+    'retry retains every physical request and links its exact recovery',
     () async {
-      final temporary = await Directory.systemTemp.createTemp(
-        'cqut-network-rejected-',
+      final dio = networking(_RetryOnceAdapter());
+      final result = await logger.operation(
+        'schedule.refresh',
+        trigger: 'manual_refresh',
+        body: (_) => retryWithExponentialBackoff(
+          () => dio.get<dynamic>('https://example.test/schedule'),
+          initialDelay: Duration.zero,
+          jitterMs: 0,
+        ),
       );
-      final logger = AppLogger.I;
-      final storage = FileDiagnosticStorage(
-        Directory('${temporary.path}/records'),
-        'foreground',
+      expect(result.statusCode, 200);
+      final rows = await readRows();
+      final transport = rows
+          .where((row) => row['name'] == 'request.transport')
+          .toList();
+      final starts = rows
+          .where((row) => row['name'] == 'request.started')
+          .toList();
+      final recovery = rows.singleWhere(
+        (row) => row['name'] == 'retry.recovered',
       );
-      await logger.init(
-        enableConsole: false,
-        storage: storage,
-        exportDirectory: Directory('${temporary.path}/exports'),
+      expect(transport.map((row) => row['outcome']), ['failed', 'succeeded']);
+      expect(transport.map((row) => row['attempt']), [1, 2]);
+      expect(
+        transport.map((row) => row['requestId']),
+        starts.map((row) => row['requestId']),
       );
-      final adapter = _RetryOnceAdapter(failuresBeforeSuccess: 3);
-      final dio = Dio(BaseOptions(baseUrl: 'https://example.test'))
-        ..httpClientAdapter = adapter;
-      logger.attachToDio(dio, tag: 'NetworkRejected');
-      final callbacks = <String>[];
-      try {
-        Object? caught;
-        try {
-          await retryWithExponentialBackoff(
-            () => dio.get<void>('/rejected'),
-            maxAttempts: 3,
-            onError: (attempt, _) => callbacks.add('error:$attempt'),
-            shouldRetry: (_) {
-              callbacks.add('predicate');
-              return false;
-            },
-          );
-        } catch (error) {
-          caught = error;
-        }
-        await logger.flush();
-        final rows = await storage.snapshot();
-        expect(rows, hasLength(1));
-        expect(rows.single['kind'], 'incident');
-        expect(adapter.attempts, 1);
-        expect(caught, same(adapter.errors.single));
-        expect(callbacks, ['error:1', 'predicate']);
-        expect((rows.single['fields'] as Map)['retry_count'], 0);
-      } finally {
-        await logger.dispose();
-        await temporary.delete(recursive: true);
-      }
+      expect(transport.map((row) => row['requestId']).toSet(), hasLength(2));
+      expect(transport.map((row) => row['retryGroupId']).toSet(), {
+        recovery['retryGroupId'],
+      });
+      expect(recovery['causeEventId'], transport.first['eventId']);
+      expect(
+        (transport.first['fields'] as Map)['errorCategory'],
+        'NETWORK_CONNECT_TIMEOUT',
+      );
+      expect(rows.map((row) => row['operationId']).toSet(), hasLength(1));
+      expect(rows.where((row) => row['name'] == 'retry.wait'), hasLength(1));
     },
   );
 
-  test('notice API HTTP failure stops with one terminal summary', () async {
-    SharedPreferences.setMockInitialValues({});
-    final temporary = await Directory.systemTemp.createTemp(
-      'cqut-notice-network-',
-    );
-    final logger = AppLogger.I;
-    final storage = FileDiagnosticStorage(
-      Directory('${temporary.path}/records'),
-      'foreground',
-    );
-    await logger.init(
-      enableConsole: false,
-      storage: storage,
-      exportDirectory: Directory('${temporary.path}/exports'),
-    );
-    final adapter = _ServerFailureAdapter();
-    final dio = Dio()..httpClientAdapter = adapter;
-    final api = NoticeApi(
-      accessEnabled: () async => true,
-      sessionFactory: () => FakeJwxtSession(
-        dio: dio,
-        interceptRequests: false,
-        pageHandler: (_) => const {},
-      ),
-    );
-    try {
-      await expectLater(
-        api.fetchTermScheduleNotices(
-          username: '20260001',
-          encryptedPassword: 'private-password',
-          yearTerm: '2026-2027-1',
-        ),
-        throwsA(isA<DioException>()),
+  test(
+    'concurrent retry groups in one operation cannot resolve each other',
+    () async {
+      final recovering = networking(_RetryOnceAdapter());
+      final failing = networking(_RetryOnceAdapter(failuresBeforeSuccess: 3));
+      await logger.operation(
+        'schedule.refresh',
+        trigger: 'manual_refresh',
+        operationId: 'shared-operation',
+        body: (_) async {
+          Future<Response<dynamic>> run(Dio dio) => retryWithExponentialBackoff(
+            () => dio.get<dynamic>('https://example.test/schedule'),
+            maxAttempts: 2,
+            initialDelay: Duration.zero,
+            jitterMs: 0,
+          );
+          await Future.wait([
+            run(recovering)
+                .then<void>((response) => expect(response.statusCode, 200)),
+            expectLater(run(failing), throwsA(isA<DioException>())),
+          ]);
+        },
       );
-      await logger.flush();
-      final rows = await storage.snapshot();
-      final incidents = rows.where((row) => row['kind'] == 'incident').toList();
-      final attempts = rows.where((row) => row['kind'] == 'attempt').toList();
-      expect(adapter.attempts, 1);
-      expect(incidents, hasLength(1));
-      expect(incidents.single['attempts'], 1);
-      expect(incidents.single['errorCategory'], 'HTTP_SERVER_ERROR');
-      final fields = incidents.single['fields'] as Map;
-      expect(fields['status_code'], 502);
-      expect(fields['request_id'], isA<String>());
-      expect(Uri.parse(fields['uri'] as String).hasQuery, isFalse);
-      expect(attempts, isEmpty);
-      expect(incidents.single['stackTrace'], isEmpty);
-      expect((incidents.single['fields'] as Map)['retry_count'], 0);
-      expect(rows.where((row) => row['kind'] == 'recovery'), isEmpty);
-      expect(jsonEncode(rows), isNot(contains('private-password')));
-      expect(jsonEncode(rows), isNot(contains('20260001')));
-    } finally {
-      await logger.dispose();
-      await temporary.delete(recursive: true);
-    }
+      final rows = await readRows();
+      final transport = rows
+          .where((row) => row['name'] == 'request.transport')
+          .toList();
+      final recovered = rows.singleWhere(
+        (row) => row['name'] == 'retry.recovered',
+      );
+      final failed = transport
+          .where((row) => row['outcome'] == 'failed')
+          .toList();
+      expect(failed, hasLength(3));
+      expect(transport.map((row) => row['retryGroupId']).toSet(), hasLength(2));
+      final first = failed.singleWhere(
+        (row) => row['eventId'] == recovered['causeEventId'],
+      );
+      expect(first['retryGroupId'], recovered['retryGroupId']);
+      expect(
+        failed.where((row) => row['retryGroupId'] != recovered['retryGroupId']),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'equal endpoints preserve slots when responses arrive out of order',
+    () async {
+      final adapter = _ReorderedPairAdapter();
+      final dio = networking(adapter);
+      final pending = retryWithExponentialBackoff(
+        () => Future.wait([
+          for (final id in ['a', 'b'])
+            dio.get<dynamic>(
+              'https://example.test/schedule',
+              options: Options(extra: {'test_request': id}),
+            ),
+        ]),
+        maxAttempts: 2,
+        initialDelay: Duration.zero,
+        jitterMs: 0,
+      );
+      final check = expectLater(pending, throwsA(isA<DioException>()));
+      await adapter.waitForPair(1);
+      // Complete the second request first to ensure correlation follows start order.
+      adapter.complete(1, 'b');
+      adapter.complete(1, 'a');
+      await adapter.waitForPair(2);
+      adapter.complete(2, 'b');
+      adapter.complete(2, 'a');
+      await check;
+      final rows = await readRows();
+      final recovered = rows.singleWhere(
+        (row) => row['name'] == 'retry.recovered',
+      );
+      final cause = rows.singleWhere(
+        (row) => row['eventId'] == recovered['causeEventId'],
+      );
+      expect(
+        ((cause['fields'] as Map)['response_headers'] as Map)['x-request-id'],
+        'a-1',
+      );
+      expect(
+        rows.where((row) => row['name'] == 'request.transport'),
+        hasLength(4),
+      );
+    },
+  );
+
+  test(
+    'HTTP receipt does not resolve a request requiring validation',
+    () async {
+      final dio = networking(_RetryOnceAdapter());
+      final diagnostics = logger.dioInterceptor();
+      await expectLater(
+        retryWithExponentialBackoff(
+          () async {
+            final response = await dio.get<dynamic>(
+              'https://example.test/schedule',
+              options: Options(extra: {'diagnostic_validate_response': true}),
+            );
+            final error = const FormatException('invalid schedule data');
+            diagnostics.logValidationFailure(
+              response,
+              error,
+              StackTrace.current,
+            );
+            throw error;
+          },
+          maxAttempts: 2,
+          initialDelay: Duration.zero,
+          jitterMs: 0,
+        ),
+        throwsFormatException,
+      );
+      final rows = await readRows();
+      expect(rows.where((row) => row['name'] == 'retry.recovered'), isEmpty);
+      expect(
+        rows
+            .where((row) => row['name'] == 'request.transport')
+            .map((row) => row['outcome']),
+        ['failed', 'received'],
+      );
+      final validation = rows.singleWhere(
+        (row) => row['name'] == 'request.validated',
+      );
+      expect(validation['outcome'], 'failed');
+      expect(
+        (validation['fields'] as Map)['errorCategory'],
+        'DATA_PARSE_FAILED',
+      );
+    },
+  );
+
+  test('explicit operation survives request callbacks and private HTTP data is omitted', () async {
+    final adapter = _ServerFailureAdapter();
+    final dio = networking(adapter);
+    await expectLater(
+      logger.runWithTraceIdAsync(
+        'incidental-operation',
+        () => dio.get<dynamic>(
+          'https://example.test/schedule',
+          queryParameters: {'credential': 'private-query'},
+          options: Options(
+            extra: {
+              DioLogInterceptor.operationId: 'forwarded-operation',
+              DioLogInterceptor.forwardRequestId: true,
+            },
+          ),
+        ),
+      ),
+      throwsA(isA<DioException>()),
+    );
+    final rows = await readRows();
+    expect(rows.map((row) => row['operationId']).toSet(), {
+      'forwarded-operation',
+    });
+    final row = rows.singleWhere((row) => row['outcome'] == 'failed');
+    final fields = row['fields'] as Map;
+    final headers = fields['response_headers'] as Map;
+    expect(fields['status_code'], 502);
+    expect(fields['uri'], 'https://example.test/schedule');
+    expect(adapter.requestUri!.queryParameters['request_id'], row['requestId']);
+    expect(fields['body_omitted_reason'], 'privacy_policy');
+    expect(headers['cf-ray'], 'ray-identifier');
+    expect(headers['set-cookie'], isNull);
+    expect(
+      utf8.encode(headers['via'] as String).length,
+      lessThanOrEqualTo(256),
+    );
+    expect(jsonEncode(rows), isNot(contains('private-')));
   });
 
-  for (final acceptErrorStatus in [false, true]) {
-    test(
-      'standalone HTTP failure keeps bounded safe headers and omits body (accepted=$acceptErrorStatus)',
-      () async {
-        final temporary = await Directory.systemTemp.createTemp(
-          'cqut-network-headers-',
-        );
-        final logger = AppLogger.I;
-        final storage = FileDiagnosticStorage(
-          Directory('${temporary.path}/records'),
-          'foreground',
-        );
-        await logger.init(
-          enableConsole: false,
-          storage: storage,
-          exportDirectory: Directory('${temporary.path}/exports'),
-        );
-        final dio = Dio(
-          BaseOptions(
-            baseUrl: 'https://example.test',
-            validateStatus: acceptErrorStatus ? (_) => true : null,
-          ),
-        )..httpClientAdapter = _ServerFailureAdapter();
-        logger.attachToDio(dio, tag: 'NetworkHeaders');
-        try {
-          try {
-            await dio.get<String>(
-              '/fails',
-              queryParameters: {
-                'token': 'private-query-token',
-                'sid': 'private-session-id',
-                'ticket': 'private-ticket',
-              },
-            );
-          } on DioException {
-            expect(acceptErrorStatus, isFalse);
-          }
-          await logger.flush();
-          final rows = await storage.snapshot();
-          final incidents = rows
-              .where((row) => row['kind'] == 'incident')
-              .toList();
-          final attempts = rows
-              .where((row) => row['kind'] == 'attempt')
-              .toList();
-          expect(incidents, hasLength(1));
-          expect(attempts, isEmpty);
-          expect(incidents.single['operationInferred'], isTrue);
-          final rootFields = incidents.single['fields'] as Map;
-          expect(rootFields['service'], 'NetworkHeaders');
-          expect(rootFields['origin'], 'https://example.test');
-          expect(rootFields['route'], '/fails');
-          expect(rootFields['request_id'], isNotEmpty);
-          expect(rootFields['duration_ms'], isNonNegative);
-          final fields = incidents.single['fields'] as Map;
-          expect(fields['status_code'], 502);
-          expect(fields['body_omitted_reason'], 'privacy_policy');
-          final headers = fields['response_headers'] as Map;
-          expect(headers.keys.toSet(), {
-            'server',
-            'cf-ray',
-            'via',
-            'x-request-id',
-            'content-type',
-          });
-          expect(headers['server'], 'cloudflare');
-          expect(headers['cf-ray'], 'ray-identifier');
-          expect(
-            headers.values.every(
-              (value) => utf8.encode(value as String).length <= 256,
-            ),
-            isTrue,
+  test(
+    'a wrapped HTTP failure links back to the same response event',
+    () async {
+      final dio = networking(_ServerFailureAdapter());
+      dio.options.validateStatus = (_) => true;
+      final run = logger.operation(
+        'schedule.refresh',
+        trigger: 'manual_refresh',
+        body: (_) async {
+          final response = await dio.get<dynamic>(
+            'https://example.test/schedule',
           );
-          for (final key in [
-            'auth_attempt',
-            'auth_max_attempts',
-            'network_status',
-            'network_type',
-            'fallback',
-          ]) {
-            expect(fields.containsKey(key), isFalse);
-          }
-          final encoded = jsonEncode(rows);
-          for (final secret in [
-            'private-response-body',
-            '20260001',
-            'private-header-token',
-            'private-response-cookie',
-            'private-response-authorization',
-            'private-unlisted-header',
-            'private-third-header-value',
-            'private-query-token',
-            'private-session-id',
-            'private-ticket',
-          ]) {
-            expect(encoded, isNot(contains(secret)));
-          }
-          expect(encoded, isNot(contains('This exception was thrown')));
-          expect(encoded, isNot(contains('dio_message')));
-          expect(fields.values, isNot(contains('unknown')));
-        } finally {
-          await logger.dispose();
-          await temporary.delete(recursive: true);
-        }
-      },
-    );
-  }
+          throw DioException.badResponse(
+            statusCode: response.statusCode!,
+            requestOptions: response.requestOptions,
+            response: response,
+          );
+        },
+      );
+      await expectLater(run, throwsA(isA<DioException>()));
+      final rows = await readRows();
+      final transport = rows.singleWhere(
+        (row) => row['name'] == 'request.transport',
+      );
+      final terminal = rows.singleWhere(
+        (row) => row['kind'] == 'operation' && row['outcome'] == 'failed',
+      );
+      expect(transport['outcome'], 'failed');
+      expect(terminal['operationId'], transport['operationId']);
+      expect(terminal['causeEventId'], transport['eventId']);
+      expect((terminal['fields'] as Map)['stackTrace'], isNull);
+    },
+  );
 }

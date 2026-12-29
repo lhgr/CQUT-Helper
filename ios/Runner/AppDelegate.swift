@@ -21,6 +21,30 @@ import UserNotifications
     guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "CqutNativeChannels") else {
       return
     }
+    let diagnostics = FlutterMethodChannel(name: "cqut/diagnostics", binaryMessenger: registrar.messenger())
+    let diagnosticsQueue = DispatchQueue(label: "cqut.diagnostics", qos: .utility)
+    diagnostics.setMethodCallHandler { call, result in
+      diagnosticsQueue.async {
+        do {
+          let storage = ClientDiagnostics.shared
+          let arguments = call.arguments as? [String: Any] ?? [:]
+          let value: Any?
+          switch call.method {
+          case "init", "stats": value = try storage.stats()
+          case "writeBatch": try storage.write(arguments["events"] as? [[String: Any]] ?? []); value = true
+          case "write": try storage.write([arguments["event"] as? [String: Any] ?? [:]]); value = true
+          case "snapshotFiles": value = try storage.snapshot()
+          case "clear": value = try storage.clear()
+          case "prune": try storage.prune(); value = nil
+          case "deviceModel": value = ClientDiagnostics.deviceModel()
+          default: DispatchQueue.main.async { result(FlutterMethodNotImplemented) }; return
+          }
+          DispatchQueue.main.async { result(value) }
+        } catch {
+          DispatchQueue.main.async { result(FlutterError(code: "DIAGNOSTIC_IO", message: error.localizedDescription, details: nil)) }
+        }
+      }
+    }
     let documentsChannel = FlutterMethodChannel(
       name: "cqut/documents", binaryMessenger: registrar.messenger())
     documentsChannel.setMethodCallHandler { [weak self] call, result in

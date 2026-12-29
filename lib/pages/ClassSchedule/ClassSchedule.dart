@@ -19,6 +19,9 @@ import 'package:cqut_helper/model/schedule_week_change.dart';
 import 'package:cqut_helper/utils/schedule_date.dart';
 import 'package:cqut_helper/utils/academic_calendar_resolver.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
+import 'package:cqut_helper/utils/schedule_diagnostics.dart';
+import 'package:cqut_helper/pages/ClassSchedule/controllers/schedule_week_loader.dart'
+    show ScheduleCredentialsUnavailable;
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_app_bar.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_background.dart';
 import 'package:cqut_helper/pages/ClassSchedule/widgets/schedule_inline_notice_panel.dart';
@@ -210,7 +213,7 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
   Future<void> _reauthenticate() async {
     if (!await requestReauthentication(context) || !mounted) return;
     await _controller.loadCredentials();
-    await _loadFromNetwork();
+    await _loadFromNetwork(trigger: 'reauthenticated');
   }
 
   void _onTimetableCacheCleared() {
@@ -238,7 +241,7 @@ class _ClassscheduleViewState extends State<ClassscheduleView>
         pc.jumpToPage(0);
       }
     });
-    _loadFromNetwork();
+    _loadFromNetwork(trigger: 'cache_cleared');
   }
 
   void _onScheduleUpdated() {

@@ -2,25 +2,64 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 const diagnosticFileBytes = 256 * 1024;
-const diagnosticRetention = Duration(days: 3);
+const diagnosticTotalBytes = 20 * 1024 * 1024;
+const diagnosticRetention = Duration(days: 7);
+
+class DiagnosticSnapshot {
+  DiagnosticSnapshot(this.directory, this.files);
+  final Directory directory;
+  final List<File> files;
+  Future<void> release() async {
+    if (await directory.exists()) await directory.delete(recursive: true);
+  }
+
+  static Future<DiagnosticSnapshot> open(String path) async {
+    final directory = Directory(path);
+    final files = await directory
+        .list(followLinks: false)
+        .where((e) => e is File && e.path.endsWith('.jsonl'))
+        .cast<File>()
+        .toList();
+    files.sort((a, b) => a.path.compareTo(b.path));
+    return DiagnosticSnapshot(directory, files);
+  }
+}
 
 abstract class DiagnosticStorage {
   String? get path;
   Future<void> initialize();
   Future<void> write(Map<String, Object?> event);
-  Future<List<Map<String, Object?>>> snapshot();
+  Future<void> writeBatch(List<Map<String, Object?>> events) async {
+    for (final event in events) {
+      await write(event);
+    }
+  }
+
+  Future<DiagnosticSnapshot> snapshotFiles() =>
+      throw UnsupportedError('File snapshots unavailable');
+  Future<List<Map<String, Object?>>> snapshot() async {
+    final copy = await snapshotFiles();
+    try {
+      final paths = copy.files.map((f) => f.path).toList();
+      return await Isolate.run(() => _readSnapshotFiles(paths));
+    } finally {
+      await copy.release();
+    }
+  }
+
   Future<int> bytes();
   Future<int> clear();
   Future<void> prune();
   Future<void> flush() async {}
 }
 
-/// Android owns the writer so all Flutter isolates and native widgets share
-/// the same lock, rotation rules and snapshot boundary.
+/// Native storage serializes all engines and widget writers with the same store.
 class AndroidDiagnosticStorage extends DiagnosticStorage {
   AndroidDiagnosticStorage(this.source);
   final String source;
@@ -30,57 +69,91 @@ class AndroidDiagnosticStorage extends DiagnosticStorage {
   String? get path => _path;
   @override
   Future<void> initialize() async {
-    await channel
-        .invokeMethod<Object?>('init', {'source': source})
-        .timeout(const Duration(seconds: 5));
-    final stats = await channel
-        .invokeMapMethod<String, Object?>('stats')
-        .timeout(const Duration(seconds: 5));
-    _path = stats?['path'] as String?;
+    await channel.invokeMethod<Object?>('init', {'source': source});
+    _path =
+        (await channel.invokeMapMethod<String, Object?>('stats'))?['path']
+            as String?;
   }
 
   @override
-  Future<void> write(Map<String, Object?> event) async {
-    final written = await channel
-        .invokeMethod<bool>('write', {'source': source, 'event': event})
-        .timeout(const Duration(seconds: 2));
-    if (written == false) {
-      throw const FileSystemException('Diagnostic write failed');
+  Future<void> write(Map<String, Object?> event) => writeBatch([event]);
+  @override
+  Future<void> writeBatch(List<Map<String, Object?>> events) async {
+    if (events.isEmpty) return;
+    final ok = await channel.invokeMethod<bool>('writeBatch', {
+      'source': source,
+      'events': events,
+    });
+    if (ok != true) {
+      throw const FileSystemException('Diagnostic batch write failed');
     }
   }
 
   @override
-  Future<List<Map<String, Object?>>> snapshot() async {
-    final rows =
-        await channel
-            .invokeListMethod<Object?>('snapshot')
-            .timeout(const Duration(seconds: 5)) ??
-        [];
-    return Isolate.run(() => _decodeSnapshotRows(rows));
-  }
-
+  Future<DiagnosticSnapshot> snapshotFiles() async => DiagnosticSnapshot.open(
+    (await channel.invokeMethod<String>('snapshotFiles'))!,
+  );
   @override
   Future<int> bytes() async =>
-      (await channel
-              .invokeMapMethod<String, Object?>('stats')
-              .timeout(const Duration(seconds: 5)))?['bytes']
+      (await channel.invokeMapMethod<String, Object?>('stats'))?['bytes']
           as int? ??
       0;
   @override
-  Future<int> clear() async =>
-      await channel
-          .invokeMethod<int>('clear')
-          .timeout(const Duration(seconds: 5)) ??
-      0;
+  Future<int> clear() async => await channel.invokeMethod<int>('clear') ?? 0;
   @override
-  Future<void> prune() =>
-      channel.invokeMethod<void>('prune').timeout(const Duration(seconds: 5));
+  Future<void> prune() => channel.invokeMethod<void>('prune');
   @override
   Future<void> flush() => prune();
 }
 
-/// Fixed slots include the current file. Every action is serialized, including
-/// read/clear/prune, so a snapshot cannot observe a partly rotated file.
+class IOSDiagnosticStorage extends AndroidDiagnosticStorage {
+  IOSDiagnosticStorage(super.source);
+  Future<int> _cleanOld({bool clear = false}) async {
+    final support = await getApplicationSupportDirectory();
+    return _cleanLegacyFiles(
+      Directory('${support.path}/logs/diagnostics'),
+      clear: clear,
+    );
+  }
+
+  @override
+  Future<void> initialize() async {
+    await super.initialize();
+    await _cleanOld();
+  }
+
+  @override
+  Future<void> prune() async {
+    await super.prune();
+    await _cleanOld();
+  }
+
+  @override
+  Future<int> clear() async =>
+      await super.clear() + await _cleanOld(clear: true);
+}
+
+Future<int> _cleanLegacyFiles(
+  Directory directory, {
+  bool clear = false,
+  DateTime? now,
+}) async {
+  if (!await directory.exists()) return 0;
+  final pattern = RegExp(r'^(foreground|background|native)-[0-3]\.jsonl$');
+  final cutoff = (now ?? DateTime.now()).subtract(diagnosticRetention);
+  var count = 0;
+  await for (final entry in directory.list(followLinks: false)) {
+    if (entry is File &&
+        pattern.hasMatch(entry.uri.pathSegments.last) &&
+        (clear || (await entry.lastModified()).isBefore(cutoff))) {
+      await entry.delete();
+      count++;
+    }
+  }
+  return count;
+}
+
+/// File storage for platforms without a native writer.
 class FileDiagnosticStorage extends DiagnosticStorage {
   FileDiagnosticStorage(this.directory, this.source, {DateTime Function()? now})
     : _now = now ?? DateTime.now;
@@ -88,10 +161,12 @@ class FileDiagnosticStorage extends DiagnosticStorage {
   final String source;
   final DateTime Function() _now;
   static final Map<String, Future<void>> _tails = {};
-  int get slots => source == 'foreground' ? 4 : 2;
+  static final _segment = RegExp(r'^segment-(\d{20})\.jsonl$');
+  DateTime? _nextPrune;
+  final Map<String, DateTime> _earliest = {};
+  final Map<String, int> _knownSizes = {};
   @override
   String get path => directory.path;
-  File _slot(int i) => File('${directory.path}/$source-$i.jsonl');
   Future<T> _serial<T>(Future<T> Function() action) {
     final key = directory.absolute.path;
     final result = (_tails[key] ?? Future<void>.value()).then((_) => action());
@@ -108,122 +183,197 @@ class FileDiagnosticStorage extends DiagnosticStorage {
     return result;
   }
 
+  Future<List<File>> _files() async {
+    if (!await directory.exists()) return [];
+    final files = await directory
+        .list(followLinks: false)
+        .where((e) => e is File && _segment.hasMatch(e.uri.pathSegments.last))
+        .cast<File>()
+        .toList();
+    return files..sort((a, b) => a.path.compareTo(b.path));
+  }
+
   @override
   Future<void> initialize() => _serial(() async {
     await directory.create(recursive: true);
     await _prune();
   });
   @override
-  Future<void> write(Map<String, Object?> event) => _serial(() async {
+  Future<void> write(Map<String, Object?> event) => writeBatch([event]);
+  @override
+  Future<void> writeBatch(
+    List<Map<String, Object?>> events,
+  ) => _serial(() async {
     await directory.create(recursive: true);
-    await _prune();
-    final data = utf8.encode('${jsonEncode(event)}\n');
-    if (data.length > 16 * 1024) return;
-    final current = _slot(0);
-    if (await current.exists()) {
-      final stat = await current.stat();
-      final now = _now();
-      final previous = stat.modified.toLocal();
-      final sameDay =
-          previous.year == now.year &&
-          previous.month == now.month &&
-          previous.day == now.day;
-      if (stat.size + data.length > diagnosticFileBytes || !sameDay) {
-        final oldest = _slot(slots - 1);
-        if (await oldest.exists()) await oldest.delete();
-        for (var i = slots - 2; i >= 0; i--) {
-          final older = _slot(i);
-          if (await older.exists()) await older.rename(_slot(i + 1).path);
+    if (_nextPrune == null || !_now().isBefore(_nextPrune!)) await _prune();
+    var files = await _files();
+    var total = 0;
+    for (final file in files) {
+      total += await file.length();
+    }
+    File? current = files.isEmpty ? null : files.last;
+    var size = current == null ? 0 : await current.length();
+    if (current != null && _knownSizes[current.path] != size) {
+      _earliest.remove(current.path);
+    }
+    final buffer = BytesBuilder(copy: false);
+    Future<void> drain() async {
+      if (buffer.isNotEmpty) {
+        await current!.writeAsBytes(buffer.takeBytes(), mode: FileMode.append);
+      }
+    }
+
+    for (final event in events) {
+      final data = utf8.encode('${jsonEncode(event)}\n');
+      final at = DateTime.tryParse(
+        (event['ts'] ?? event['timestamp'])?.toString() ?? '',
+      );
+      if (data.length > 16 * 1024 ||
+          at == null ||
+          at.isBefore(_now().subtract(diagnosticRetention))) {
+        continue;
+      }
+      if (current == null || size + data.length > diagnosticFileBytes) {
+        await drain();
+        final previous = current == null
+            ? 0
+            : int.parse(
+                _segment.firstMatch(current.uri.pathSegments.last)!.group(1)!,
+              );
+        final id = maxInt(_now().microsecondsSinceEpoch, previous + 1);
+        current = File(
+          '${directory.path}/segment-${id.toString().padLeft(20, '0')}.jsonl',
+        );
+        size = 0;
+      }
+      while (total + data.length > diagnosticTotalBytes &&
+          files.isNotEmpty &&
+          files.first.path != current.path) {
+        final oldest = files.removeAt(0);
+        final length = await oldest.length();
+        await oldest.delete();
+        total -= length;
+      }
+      buffer.add(data);
+      final earliest = _earliest[current.path];
+      if ((earliest == null && size == 0) ||
+          (earliest != null && at.isBefore(earliest))) {
+        _earliest[current.path] = at;
+      }
+      if (!files.contains(current)) files.add(current);
+      total += data.length;
+      size += data.length;
+      _knownSizes[current.path] = size;
+    }
+    await drain();
+  });
+  Future<void> _prune() async {
+    await _cleanLegacyFiles(directory, now: _now());
+    final snapshots = Directory(
+      '${directory.parent.path}/diagnostic-snapshots',
+    );
+    if (await snapshots.exists()) {
+      await for (final entry in snapshots.list(followLinks: false)) {
+        if (entry is Directory &&
+            (await entry.stat()).modified.isBefore(
+              _now().subtract(const Duration(days: 1)),
+            )) {
+          await entry.delete(recursive: true);
         }
       }
     }
-    await current.writeAsBytes(data, mode: FileMode.append, flush: true);
-  });
-
-  Future<void> _prune() async {
-    if (!await directory.exists()) return;
     final cutoff = _now().subtract(diagnosticRetention);
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is! File) continue;
-      final name = entity.uri.pathSegments.last;
-      final match = RegExp(r'^(foreground|background|native)-(\d+)\.jsonl$')
-          .firstMatch(name);
-      if (match == null) continue;
-      final count = match[1] == 'foreground' ? 4 : 2;
-      final stat = await entity.stat();
-      if (int.parse(match[2]!) >= count ||
-          stat.size > diagnosticFileBytes ||
-          stat.modified.isBefore(cutoff)) {
-        await entity.delete();
+    final files = await _files();
+    var total = 0;
+    final retained = <File>[];
+    for (final file in files) {
+      final earliest = _earliest[file.path];
+      final length = await file.length();
+      if (earliest != null &&
+          _knownSizes[file.path] == length &&
+          !earliest.isBefore(cutoff)) {
+        total += length;
+        retained.add(file);
+        continue;
       }
+      final lines = await file.readAsLines();
+      DateTime? minimum;
+      final kept = lines.where((line) {
+        try {
+          final event = jsonDecode(line) as Map;
+          final at = DateTime.tryParse(
+            (event['ts'] ?? event['timestamp'])?.toString() ?? '',
+          );
+          if (at == null || at.isBefore(cutoff)) return false;
+          if (minimum == null || at.isBefore(minimum!)) minimum = at;
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }).toList();
+      if (kept.isEmpty) {
+        await file.delete();
+        continue;
+      }
+      if (minimum != null) _earliest[file.path] = minimum!;
+      if (kept.length != lines.length) {
+        await file.writeAsString('${kept.join('\n')}\n');
+      }
+      final currentLength = await file.length();
+      _knownSizes[file.path] = currentLength;
+      total += currentLength;
+      retained.add(file);
     }
+    for (final file in retained) {
+      if (total <= diagnosticTotalBytes) break;
+      final length = await file.length();
+      await file.delete();
+      total -= length;
+    }
+    _nextPrune = _now().add(const Duration(minutes: 1));
   }
 
   @override
   Future<void> prune() => _serial(_prune);
   @override
-  Future<List<Map<String, Object?>>> snapshot() => _serial(() async {
+  Future<DiagnosticSnapshot> snapshotFiles() => _serial(() async {
     await _prune();
-    if (!await directory.exists()) return <Map<String, Object?>>[];
-    final cutoff = _now().subtract(diagnosticRetention);
-    final paths = <String>[];
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is! File ||
-          !RegExp(r'^(foreground|background|native)-[0-3]\.jsonl$')
-              .hasMatch(entity.uri.pathSegments.last)) {
-        continue;
+    final target = await Directory(
+      '${directory.parent.path}/diagnostic-snapshots',
+    ).create(recursive: true);
+    final copy = await target.createTemp('snapshot-');
+    try {
+      for (final file in await _files()) {
+        await file.copy('${copy.path}/${file.uri.pathSegments.last}');
       }
-      paths.add(entity.path);
+      return await DiagnosticSnapshot.open(copy.path);
+    } catch (_) {
+      await copy.delete(recursive: true);
+      rethrow;
     }
-    // Await the worker inside the serial action, so writers/rotation cannot
-    // change the selected files while their snapshot is being read.
-    return Isolate.run(() => _readSnapshotFiles(paths, cutoff));
   });
   @override
   Future<int> bytes() => _serial(() async {
     var total = 0;
-    if (!await directory.exists()) return total;
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is File &&
-          RegExp(r'^(foreground|background|native)-[0-3]\.jsonl$')
-              .hasMatch(entity.uri.pathSegments.last)) {
-        total += await entity.length();
-      }
+    for (final f in await _files()) {
+      total += await f.length();
     }
     return total;
   });
   @override
   Future<int> clear() => _serial(() async {
-    var count = 0;
-    if (!await directory.exists()) return count;
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is File &&
-          RegExp(r'^(foreground|background|native)-\d+\.jsonl$')
-              .hasMatch(entity.uri.pathSegments.last)) {
-        await entity.delete();
-        count++;
-      }
+    final files = await _files();
+    for (final f in files) {
+      await f.delete();
     }
-    return count;
+    return files.length + await _cleanLegacyFiles(directory, clear: true);
   });
 }
 
-List<Map<String, Object?>> _decodeSnapshotRows(List<Object?> rows) {
-  final decoded = <Map<String, Object?>>[];
-  for (final row in rows) {
-    try {
-      final value = row is String ? jsonDecode(row) : row;
-      decoded.add(Map<String, Object?>.from(value as Map));
-    } catch (_) {
-      // A malformed individual native record must not discard the snapshot.
-    }
-  }
-  return decoded;
-}
+int maxInt(int a, int b) => a > b ? a : b;
 
 Future<List<Map<String, Object?>>> _readSnapshotFiles(
   List<String> paths,
-  DateTime cutoff,
 ) async {
   final rows = <Map<String, Object?>>[];
   for (final path in paths) {
@@ -231,12 +381,8 @@ Future<List<Map<String, Object?>>> _readSnapshotFiles(
       path,
     ).openRead().transform(utf8.decoder).transform(const LineSplitter())) {
       try {
-        final event = Map<String, Object?>.from(jsonDecode(line) as Map);
-        final at = DateTime.tryParse(event['timestamp']?.toString() ?? '');
-        if (at != null && !at.isBefore(cutoff)) rows.add(event);
-      } catch (_) {
-        // Ignore only an incomplete/corrupt individual record.
-      }
+        rows.add(Map<String, Object?>.from(jsonDecode(line) as Map));
+      } catch (_) {}
     }
   }
   return rows;
