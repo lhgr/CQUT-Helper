@@ -154,6 +154,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(repo.refreshCalls, initial + 1);
   });
+
+  testWidgets('cached published exams replace matching unavailable entries', (
+    tester,
+  ) async {
+    final now = DateTime.now().toIso8601String();
+    final exams = [
+      const ExamRecord(
+        key: 'networks-unavailable',
+        courseName: '计算机网络',
+        timeText: '未开放不可查',
+        campus: '',
+        building: '',
+        room: '',
+      ),
+      ExamRecord(
+        key: 'networks-first',
+        courseName: '计算机网络',
+        timeText: '2026-12-29(09:00-11:00)',
+        campus: '花溪',
+        building: '',
+        room: '101',
+        startAt: DateTime.parse('2026-12-29T09:00:00+08:00'),
+        endAt: DateTime.parse('2026-12-29T11:00:00+08:00'),
+      ),
+      ExamRecord(
+        key: 'networks-second',
+        courseName: '计算机网络',
+        timeText: '2026-12-30(09:00-11:00)',
+        campus: '花溪',
+        building: '',
+        room: '102',
+        startAt: DateTime.parse('2026-12-30T09:00:00+08:00'),
+        endAt: DateTime.parse('2026-12-30T11:00:00+08:00'),
+      ),
+      const ExamRecord(
+        key: 'math-unavailable',
+        courseName: '高等数学',
+        timeText: '未开放不可查',
+        campus: '',
+        building: '',
+        room: '',
+      ),
+    ];
+    SharedPreferences.setMockInitialValues({
+      'account': 'student',
+      ScheduleSettingsManager.examQueryEnabledKey: true,
+      ExamRepository.cacheKey('student'): jsonEncode({
+        'generated_at': now,
+        'fetched_at': now,
+        'exams_complete': true,
+        'exams': exams.map((exam) => exam.toJson()).toList(),
+      }),
+    });
+    final repository = ExamRepository();
+    addTearDown(repository.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: ExamsPage(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('计算机网络'), findsNWidgets(2));
+    expect(find.text('2026-12-29(09:00-11:00)'), findsOneWidget);
+    expect(find.text('2026-12-30(09:00-11:00)'), findsOneWidget);
+    expect(find.text('高等数学'), findsOneWidget);
+    expect(find.text('未开放不可查'), findsOneWidget);
+  });
+
   testWidgets(
     'mine entry opens cached exams and unparsed exams retain their details',
     (tester) async {

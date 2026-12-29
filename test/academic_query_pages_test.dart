@@ -42,6 +42,7 @@ void main() {
           builder: _largeText,
           home: GraduationPage(
             fetch: () async => const GraduationSnapshot(
+              averageCreditGpa: '3.456',
               requirements: [
                 GraduationRequirement(
                   id: 'Plan',
@@ -67,6 +68,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('学业情况'), findsOneWidget);
       expect(find.text('已获 10 学分'), findsOneWidget);
+      expect(find.text('平均学分绩点 3.456'), findsOneWidget);
       expect(
         tester
             .widget<LinearProgressIndicator>(
@@ -82,6 +84,35 @@ void main() {
     },
   );
 
+  testWidgets(
+    'academic progress shows GPA placeholder without a progress bar',
+    (tester) async {
+      _useNarrowScreen(tester);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GraduationPage(
+            fetch: () async => const GraduationSnapshot(
+              requirements: [
+                GraduationRequirement(
+                  id: 'Plan',
+                  parentId: '',
+                  title: '示例培养方案',
+                  earnedCredits: 0,
+                  requiredCredits: 0,
+                  isCourseGroup: false,
+                  courseGroupKind: '',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('平均学分绩点 暂未获取'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    },
+  );
+
   testWidgets('preselection distinguishes available and selected courses', (
     tester,
   ) async {
@@ -92,10 +123,11 @@ void main() {
         home: PreselectionPage(
           fetch: () async => PreselectionSnapshot(
             available: [
-              PreselectionCourse.fromJson({'kcmc': '可预选示例课程'}),
+              PreselectionCourse.fromJson({'kch': 'A001', 'kcmc': '可预选示例课程'}),
+              PreselectionCourse.fromJson({'kch': 'B002', 'kcmc': '其他可预选课程'}),
             ],
             selected: [
-              PreselectionCourse.fromJson({'kcmc': '已预选示例课程'}),
+              PreselectionCourse.fromJson({'kch': 'A001', 'kcmc': '已预选示例课程'}),
             ],
           ),
         ),
@@ -103,56 +135,66 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('可预选示例课程'), findsOneWidget);
+    expect(find.text('其他可预选课程'), findsOneWidget);
+    expect(find.text('已预选'), findsOneWidget);
     await tester.tap(find.text('已预选 1'));
     await tester.pumpAndSettle();
     expect(find.text('已预选示例课程'), findsOneWidget);
     expect(find.text('可预选示例课程'), findsNothing);
+    expect(find.text('已预选'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('成绩默认显示全部，按最新学期排序并本地即时筛选', (tester) async {
+  testWidgets('成绩首次只查最近学期，学年学期按需联合查询', (tester) async {
     _useNarrowScreen(tester);
     tester.view.physicalSize = const Size(360, 1200);
     final queries = <GradeFilters>[];
-    const records = [
-      GradeRecord(
-        courseName: '较早课程',
-        grade: '76',
-        academicYear: '2025-2026',
-        term: '2',
-        credits: '2',
-        gradePoint: '3.0',
-        courseType: '必修',
-        examType: '',
-      ),
-      GradeRecord(
-        courseName: '中文课程名很长用来验证换行不会遮住分数',
-        grade: '优秀',
-        academicYear: '2026-2027',
-        term: '1',
-        credits: '3',
-        gradePoint: '4.0',
-        courseType: '必修',
-        examType: '',
-      ),
-      GradeRecord(
-        courseName: '最新学期课程',
-        grade: '98',
-        academicYear: '2026-2027',
-        term: '2',
-        credits: '1.5',
-        gradePoint: '4.5',
-        courseType: '选修',
-        examType: '',
-      ),
-    ];
     await tester.pumpWidget(
       MaterialApp(
         builder: _largeText,
         home: GradesPage(
           fetch: (filters) async {
             queries.add(filters);
-            return const GradesResult(
+            final allRecords = const [
+              GradeRecord(
+                courseName: '较早课程',
+                grade: '76',
+                academicYear: '2025-2026',
+                term: '2',
+                credits: '2',
+                gradePoint: '3.0',
+                courseType: '必修',
+                examType: '',
+              ),
+              GradeRecord(
+                courseName: '中文课程名很长用来验证换行不会遮住分数',
+                grade: '优秀',
+                academicYear: '2026-2027',
+                term: '1',
+                credits: '3',
+                gradePoint: '4.0',
+                courseType: '必修',
+                examType: '',
+              ),
+              GradeRecord(
+                courseName: '最新学期课程',
+                grade: '98',
+                academicYear: '2026-2027',
+                term: '2',
+                credits: '1.5',
+                gradePoint: '4.5',
+                courseType: '选修',
+                examType: '',
+              ),
+            ];
+            final records = queries.length == 1
+                ? [allRecords.last]
+                : filters.year == '2025'
+                ? [allRecords.first]
+                : filters.term == '12'
+                ? [allRecords.first]
+                : allRecords;
+            return GradesResult(
               years: [
                 (value: '', label: '全部'),
                 (value: '2026', label: '2026-2027'),
@@ -169,6 +211,8 @@ void main() {
                 (value: '1', label: '辅修'),
               ],
               records: records,
+              selectedYear: queries.length == 1 ? '2026' : filters.year,
+              selectedTerm: queries.length == 1 ? '12' : filters.term,
             );
           },
         ),
@@ -177,37 +221,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(queries, [GradesApi.defaultFilters]);
     expect(find.text('最新学期课程'), findsOneWidget);
-    expect(find.text('中文课程名很长用来验证换行不会遮住分数'), findsOneWidget);
+    expect(find.text('中文课程名很长用来验证换行不会遮住分数'), findsNothing);
     expect(find.text('98'), findsOneWidget);
     expect(find.text('查询成绩'), findsNothing);
     expect(find.byType(DropdownButtonFormField<String>), findsNothing);
-    expect(
-      tester.getTopLeft(find.text('最新学期课程')).dy,
-      lessThan(tester.getTopLeft(find.text('较早课程')).dy),
-    );
 
-    await tester.enterText(find.byType(TextField), '中文课程');
+    await tester.enterText(find.byType(TextField), '最新学期');
     await tester.pumpAndSettle();
-    expect(find.text('中文课程名很长用来验证换行不会遮住分数'), findsOneWidget);
-    expect(find.text('最新学期课程'), findsNothing);
+    expect(find.text('最新学期课程'), findsOneWidget);
+    expect(find.text('98'), findsOneWidget);
+    expect(find.text('较早课程'), findsNothing);
     expect(queries, hasLength(1));
     await tester.tap(find.byTooltip('清除搜索'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('全部学年'));
+    await tester.tap(find.text('学年 2026-2027'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('2025-2026').last);
     await tester.pumpAndSettle();
     expect(find.text('较早课程'), findsOneWidget);
     expect(find.text('最新学期课程'), findsNothing);
-    expect(queries, hasLength(1));
+    expect(queries.last, (year: '2025', term: '12', courseTrack: ''));
+    expect(queries, hasLength(2));
 
-    await tester.tap(find.text('全部学期'));
+    await tester.tap(find.text('学期 第2学期'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('第2学期').last);
+    await tester.tap(find.text('第1学期').last);
     await tester.pumpAndSettle();
-    expect(find.text('较早课程'), findsOneWidget);
-    expect(queries, hasLength(1));
+    expect(queries.last, (year: '2025', term: '3', courseTrack: ''));
+    expect(queries, hasLength(3));
     expect(tester.takeException(), isNull);
   });
 
@@ -221,11 +263,16 @@ void main() {
             queries.add(filters);
             return GradesResult(
               years: const [(value: '2026', label: '2026-2027')],
-              terms: const [(value: '3', label: '第1学期')],
+              terms: const [
+                (value: '3', label: '第1学期'),
+                (value: '12', label: '第2学期'),
+              ],
               courseTracks: const [
                 (value: '', label: '全部'),
                 (value: '0', label: '主修'),
               ],
+              selectedYear: queries.length == 1 ? '2026' : filters.year,
+              selectedTerm: queries.length == 1 ? '12' : filters.term,
               records: filters.courseTrack.isEmpty || filters.courseTrack == '0'
                   ? const [
                       GradeRecord(
@@ -246,18 +293,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final filterButtons = ['全部学年', '全部学期', '课程标记'];
-    final buttonTop = filterButtons
-        .map((label) => tester.getTopLeft(find.text(label)).dy)
-        .toSet();
-    expect(buttonTop, hasLength(1));
+    expect(find.text('学年 2026-2027'), findsOneWidget);
+    expect(find.text('学期 第2学期'), findsOneWidget);
     await tester.tap(find.text('课程标记'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('主修').last);
     await tester.pumpAndSettle();
     expect(queries, [
       GradesApi.defaultFilters,
-      (year: '', term: '', courseTrack: '0'),
+      (year: '2026', term: '12', courseTrack: '0'),
     ]);
     expect(find.text('标记示例课程'), findsOneWidget);
 
@@ -265,9 +309,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('没有符合条件的成绩'), findsOneWidget);
     await tester.tap(find.text('清除筛选'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('标记示例课程'), findsOneWidget);
-    expect(queries, hasLength(2));
+    expect(queries, hasLength(3));
     expect(tester.takeException(), isNull);
   });
 

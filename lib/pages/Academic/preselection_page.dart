@@ -90,6 +90,10 @@ class _PreselectionPageState extends State<PreselectionPage> {
     }
 
     final source = _showSelected ? snapshot.selected : snapshot.available;
+    final selectedCodes = snapshot.selected
+        .map((course) => course.code)
+        .where((code) => code.isNotEmpty)
+        .toSet();
     final courses = source.where((course) {
       return '${course.name} ${course.code} ${course.teacher}'
           .toLowerCase()
@@ -157,6 +161,10 @@ class _PreselectionPageState extends State<PreselectionPage> {
             );
           }
           final course = courses[index - 1];
+          final isSelected =
+              !_showSelected &&
+              course.code.isNotEmpty &&
+              selectedCodes.contains(course.code);
           final subtitle = [
             course.code,
             course.teacher,
@@ -174,6 +182,16 @@ class _PreselectionPageState extends State<PreselectionPage> {
                 icon: Icons.menu_book_outlined,
                 title: course.name,
                 subtitle: subtitle.isEmpty ? null : subtitle,
+                trailing: isSelected
+                    ? Text(
+                        '已预选',
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: Theme.of(context).colorScheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      )
+                    : null,
               ),
             ),
           );

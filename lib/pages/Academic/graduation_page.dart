@@ -75,6 +75,8 @@ class _GraduationPageState extends State<GraduationPage> {
                         const SizedBox(height: 12),
                         LinearProgressIndicator(value: progress),
                       ],
+                      const SizedBox(height: 6),
+                      Text('平均学分绩点 ${result.averageCreditGpa ?? '暂未获取'}'),
                     ],
                   ),
                 ),

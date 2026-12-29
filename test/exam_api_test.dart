@@ -49,6 +49,44 @@ void main() {
     },
   );
 
+  test('issued exams replace matching unavailable rows across pages', () async {
+    const examTime = '2026-09-01 (09:00-10:00)';
+    const laterExamTime = '2026-09-02 (09:00-10:00)';
+    final adapter = _SchoolAdapter(
+      rows: [
+        {'kcmc': '计算机网络', 'kssj': examTime, 'cdxqmc': '花溪校区', 'cdmc': '未开放不可查'},
+        {'kcmc': '计算机网络', 'kssj': '时间待公布', 'cdxqmc': '花溪校区', 'cdmc': ''},
+        {
+          'kcmc': '计算机网络',
+          'kssj': laterExamTime,
+          'cdxqmc': '花溪校区',
+          'cdmc': '未开放不可查',
+        },
+        ...List.generate(12, _SchoolAdapter._row),
+        {'kcmc': '计算机网络', 'kssj': examTime, 'cdxqmc': '花溪校区', 'cdmc': '一教101'},
+      ],
+    );
+    final api = ExamApi(
+      sessionFactory: () =>
+          JwxtSession(dio: Dio()..httpClientAdapter = adapter),
+    );
+
+    final snapshot = await api.fetch(
+      username: 'test-user',
+      encryptedPassword: 'encrypted-value',
+    );
+
+    final exams = snapshot.exams.where((exam) => exam.courseName == '计算机网络');
+    expect(
+      exams.map((exam) => (exam.timeText, exam.room)),
+      unorderedEquals([
+        ('时间待公布', ''),
+        (laterExamTime, '未开放不可查'),
+        (examTime, '一教101'),
+      ]),
+    );
+  });
+
   test('malformed pagination is rejected', () async {
     final adapter = _SchoolAdapter(invalidPage: true);
     final api = ExamApi(
@@ -109,11 +147,13 @@ class _SchoolAdapter implements HttpClientAdapter {
     this.invalidPage = false,
     this.rejectLogin = false,
     this.loginStatus = 200,
+    this.rows,
   });
 
   final bool invalidPage;
   final bool rejectLogin;
   final int loginStatus;
+  final List<Map<String, String>>? rows;
   final requests = <_CapturedRequest>[];
   var casGets = 0;
 
@@ -186,13 +226,13 @@ class _SchoolAdapter implements HttpClientAdapter {
       final values = Uri.splitQueryString(body);
       final current = int.parse(values['queryModel.currentPage']!);
       final size = int.parse(values['queryModel.showCount']!);
-      final allRows = List.generate(16, _row);
+      final allRows = rows ?? List.generate(16, _row);
       final start = (current - 1) * size;
       final pageRows = allRows.skip(start).take(size).toList();
       return _json({
         'currentPage': current,
-        'totalCount': 16,
-        'totalPage': 2,
+        'totalCount': allRows.length,
+        'totalPage': (allRows.length + size - 1) ~/ size,
         'showCount': size,
         'items': invalidPage && current == 2
             ? <Map<String, String>>[]

@@ -103,6 +103,48 @@ void main() {
     },
   );
 
+  test('academic progress reads only the labeled school GPA value', () async {
+    final session = _session((request) {
+      if (request.method == 'GET') {
+        return _graduationHtml.replaceFirst(
+          '</script>',
+          '''</script><div id="alertBox"><font size="2px">当前所有课程<!-- 当前所有课程 -->
+<a class="clj" name="showGpa"> 平均学分绩点<!-- 平均学分绩点 --></a>（GPA）：
+<font size="2px" style="color: red;">\n  2.89\n &nbsp;\n</font></font>&nbsp;<font size="2px">计划总课程&nbsp;96&nbsp;门</font></div>''',
+        );
+      }
+      return const <Map<String, Object>>[];
+    });
+    final result = await const GraduationApi().fetch(session);
+    expect(result.averageCreditGpa, '2.89');
+
+    final sameTextSession = _session((request) {
+      if (request.method == 'GET') {
+        return _graduationHtml.replaceFirst(
+          '</script>',
+          '''</script><div><a class="clj" name="showGpa">平均学分绩点</a>（GPA）：
+<font>2.750&nbsp;</font></div>''',
+        );
+      }
+      return const <Map<String, Object>>[];
+    });
+    final sameTextResult = await const GraduationApi().fetch(sameTextSession);
+    expect(sameTextResult.averageCreditGpa, '2.750');
+
+    final missingSession = _session((request) {
+      if (request.method == 'GET') {
+        return _graduationHtml.replaceFirst(
+          '</script>',
+          '''</script><div><a class="clj" name="showGpa">平均学分绩点</a>（GPA）：
+<font>暂无数据</font></div><font>96 门</font>''',
+        );
+      }
+      return const <Map<String, Object>>[];
+    });
+    final missingResult = await const GraduationApi().fetch(missingSession);
+    expect(missingResult.averageCreditGpa, isNull);
+  });
+
   test(
     'selected course rows are preserved even if the school total is zero',
     () async {
@@ -112,7 +154,7 @@ void main() {
           expect(request.data, containsPair('xkxqm', '12'));
           return _grid(
             items: [
-              {'kcmc': '可预选示例课程'},
+              {'kch': 'A001', 'kcmc': '可预选示例课程'},
             ],
           );
         }
@@ -120,12 +162,14 @@ void main() {
         return _grid(
           total: 0,
           items: [
-            {'kcmc': '已预选示例课程'},
+            {'kch': 'A001', 'kcmc': '已预选示例课程'},
           ],
         );
       });
       final result = await const PreselectionApi().fetch(session);
+      expect(result.available.single.code, 'A001');
       expect(result.available.single.name, '可预选示例课程');
+      expect(result.selected.single.code, 'A001');
       expect(result.selected.single.name, '已预选示例课程');
     },
   );

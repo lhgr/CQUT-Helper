@@ -19,12 +19,14 @@ class GradesPage extends StatefulWidget {
 
 class _GradesPageState extends State<GradesPage> {
   final _searchController = TextEditingController();
-  final _trackResults = <String, GradesResult>{};
+  final _results = <GradeFilters, GradesResult>{};
   GradesResult? _result;
-  String? _resultTrack;
+  GradeFilters? _resultScope;
+  GradeFilters? _activeScope;
   String _courseTrack = '';
   String _year = '';
   String _term = '';
+  bool _latestScope = true;
   String _search = '';
   int _requestGeneration = 0;
   bool _loading = true;
@@ -33,7 +35,7 @@ class _GradesPageState extends State<GradesPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadTrack(''));
+    unawaited(_loadScope(_year, _term, '', latest: true));
   }
 
   @override
@@ -43,35 +45,66 @@ class _GradesPageState extends State<GradesPage> {
     super.dispose();
   }
 
-  Future<GradesResult> _fetch(String courseTrack) {
-    final filters = (year: '', term: '', courseTrack: courseTrack);
+  Future<GradesResult> _fetch(
+    String year,
+    String term,
+    String courseTrack, {
+    required bool latest,
+  }) {
+    final filters = (year: year, term: term, courseTrack: courseTrack);
     return widget.fetch?.call(filters) ??
         runAcademicQuery(
-          (session) => const GradesApi().fetch(session, filters: filters),
+          (session) => const GradesApi().fetch(
+            session,
+            filters: filters,
+            latest: latest,
+          ),
         );
   }
 
-  Future<void> _loadTrack(String courseTrack, {bool force = false}) async {
+  Future<void> _loadScope(
+    String year,
+    String term,
+    String courseTrack, {
+    bool latest = false,
+    bool force = false,
+  }) async {
     final generation = ++_requestGeneration;
-    final cached = force ? null : _trackResults[courseTrack];
+    final filters = (year: year, term: term, courseTrack: courseTrack);
+    final cacheKey = filters;
+    final cached = force ? null : _results[cacheKey];
     setState(() {
       _courseTrack = courseTrack;
+      _year = year;
+      _term = term;
+      _latestScope = latest;
+      _activeScope = cacheKey;
       _loading = cached == null;
       _error = null;
       if (cached != null) {
         _result = cached;
-        _resultTrack = courseTrack;
+        _resultScope = cacheKey;
       }
     });
     if (cached != null) return;
 
     try {
-      final result = await _fetch(courseTrack);
+      final result = await _fetch(year, term, courseTrack, latest: latest);
       if (!mounted || generation != _requestGeneration) return;
-      _trackResults[courseTrack] = result;
+      final effectiveFilters = (
+        year: result.selectedYear.isEmpty ? year : result.selectedYear,
+        term: result.selectedTerm.isEmpty ? term : result.selectedTerm,
+        courseTrack: courseTrack,
+      );
+      _results[effectiveFilters] = result;
       setState(() {
         _result = result;
-        _resultTrack = courseTrack;
+        _resultScope = effectiveFilters;
+        _activeScope = effectiveFilters;
+        if (latest) {
+          _year = effectiveFilters.year;
+          _term = effectiveFilters.term;
+        }
         _error = null;
       });
     } catch (error) {
@@ -85,8 +118,14 @@ class _GradesPageState extends State<GradesPage> {
   }
 
   Future<void> _refresh() {
-    _trackResults.clear();
-    return _loadTrack(_courseTrack, force: true);
+    _results.clear();
+    return _loadScope(
+      _year,
+      _term,
+      _courseTrack,
+      latest: _latestScope,
+      force: true,
+    );
   }
 
   Future<void> _chooseLocalFilter({required bool chooseYear}) async {
@@ -100,13 +139,11 @@ class _GradesPageState extends State<GradesPage> {
       selected,
     );
     if (!mounted || next == null) return;
-    setState(() {
-      if (chooseYear) {
-        _year = next;
-      } else {
-        _term = next;
-      }
-    });
+    await _loadScope(
+      chooseYear ? next : _year,
+      chooseYear ? _term : next,
+      _courseTrack,
+    );
   }
 
   Future<void> _chooseCourseTrack() async {
@@ -117,7 +154,7 @@ class _GradesPageState extends State<GradesPage> {
         .toList();
     final next = await _showChoiceSheet('课程标记', options, _courseTrack);
     if (next == null || !mounted || next == _courseTrack) return;
-    await _loadTrack(next);
+    await _loadScope(_year, _term, next, latest: _latestScope);
   }
 
   Future<String?> _showChoiceSheet(
@@ -164,31 +201,22 @@ class _GradesPageState extends State<GradesPage> {
   );
 
   List<({String value, String label})> _yearOptions(GradesResult result) {
-    final labels = <String>{
-      for (final record in result.records)
-        if (record.academicYear.trim().isNotEmpty) record.academicYear.trim(),
-    };
-    final sorted = labels.toList()
-      ..sort((a, b) => _yearOrder(b).compareTo(_yearOrder(a)));
     return [
       (value: '', label: '全部学年'),
-      for (final label in sorted) (value: label, label: label),
+      for (final option in result.years.where(
+        (option) => option.value.isNotEmpty,
+      ))
+        (value: option.value, label: option.label),
     ];
   }
 
   List<({String value, String label})> _termOptions(GradesResult result) {
-    final labels = <String>{
-      for (final record in result.records)
-        if (record.term.isNotEmpty) _termLabel(record, result.terms),
-    };
-    final sorted = labels.toList()
-      ..sort(
-        (a, b) =>
-            _termOrder(b, result.terms).compareTo(_termOrder(a, result.terms)),
-      );
     return [
       (value: '', label: '全部学期'),
-      for (final label in sorted) (value: label, label: label),
+      for (final option in result.terms.where(
+        (option) => option.value.isNotEmpty,
+      ))
+        (value: option.value, label: option.label),
     ];
   }
 
@@ -237,12 +265,6 @@ class _GradesPageState extends State<GradesPage> {
     final query = _search.trim().toLowerCase();
     final indexed = result.records.indexed.where((entry) {
       final record = entry.$2;
-      if (_year.isNotEmpty && record.academicYear.trim() != _year) {
-        return false;
-      }
-      if (_term.isNotEmpty && _termLabel(record, result.terms) != _term) {
-        return false;
-      }
       if (query.isNotEmpty &&
           !record.courseName.toLowerCase().contains(query)) {
         return false;
@@ -266,23 +288,25 @@ class _GradesPageState extends State<GradesPage> {
 
   Future<void> _clearFilters() async {
     _searchController.clear();
-    final needsAllTracks = _courseTrack.isNotEmpty;
     setState(() {
       _search = '';
       _year = '';
       _term = '';
+      _latestScope = false;
     });
-    if (needsAllTracks) await _loadTrack('');
+    await _loadScope('', '', _courseTrack);
   }
 
   String _yearChipLabel() {
     if (_year.isEmpty) return '全部学年';
-    return '学年 $_year';
+    final options = _result?.years.where((item) => item.value == _year);
+    return '学年 ${options != null && options.isNotEmpty ? options.first.label : _year}';
   }
 
   String _termChipLabel() {
     if (_term.isEmpty) return '全部学期';
-    return '学期 $_term';
+    final options = _result?.terms.where((item) => item.value == _term);
+    return '学期 ${options != null && options.isNotEmpty ? options.first.label : _term}';
   }
 
   String _trackChipLabel(GradesResult result) {
@@ -296,7 +320,7 @@ class _GradesPageState extends State<GradesPage> {
   @override
   Widget build(BuildContext context) {
     final metadata = _result;
-    final result = _resultTrack == _courseTrack ? metadata : null;
+    final result = _resultScope == _activeScope ? metadata : null;
     final records = result == null
         ? const <GradeRecord>[]
         : _visibleRecords(result);

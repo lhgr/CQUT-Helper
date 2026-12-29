@@ -50,9 +50,10 @@ class GraduationCourse {
 }
 
 class GraduationSnapshot {
-  const GraduationSnapshot({required this.requirements});
+  const GraduationSnapshot({required this.requirements, this.averageCreditGpa});
 
   final List<GraduationRequirement> requirements;
+  final String? averageCreditGpa;
 
   GraduationRequirement get plan => requirements.first;
 }
@@ -81,7 +82,10 @@ class GraduationApi {
     if (requirements.isEmpty) {
       throw const FormatException('学校返回的学业情况无法读取');
     }
-    return GraduationSnapshot(requirements: requirements);
+    return GraduationSnapshot(
+      requirements: requirements,
+      averageCreditGpa: _averageCreditGpa(form.html),
+    );
   }
 
   Future<List<GraduationCourse>> fetchCourses(
@@ -154,6 +158,16 @@ class GraduationApi {
 
   static double? _credits(String fragment, String field) =>
       double.tryParse(_attribute(fragment, field) ?? '');
+
+  static String? _averageCreditGpa(String html) {
+    final match = RegExp(
+      r'''<a\b[^>]*\bname\s*=\s*(?:"showGpa"|'showGpa'|showGpa(?=[\s>]))[^>]*>[\s\S]*?</a\s*>\s*(?:（GPA）)?\s*[：:]?\s*<font\b[^>]*>([\s\S]*?)</font\s*>''',
+      caseSensitive: false,
+    ).firstMatch(html);
+    if (match == null) return null;
+    return RegExp(r'^\s*(\d+(?:\.\d+)?)\s*$')
+        .firstMatch(_decodeTitle(match[1]!))?[1];
+  }
 
   static String _decodeTitle(String source) => source
       .replaceFirst(RegExp(r'&nbsp;\s*$'), '')

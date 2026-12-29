@@ -109,7 +109,7 @@ class ExamApi {
       return ExamSnapshot(
         generatedAt: now,
         fetchedAt: now,
-        exams: List.unmodifiable(exams),
+        exams: exams,
       );
     } on DioException catch (error) {
       if (error.response?.statusCode == 401 ||

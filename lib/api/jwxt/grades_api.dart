@@ -50,12 +50,16 @@ class GradesResult {
     required this.terms,
     required this.courseTracks,
     required this.records,
+    this.selectedYear = '',
+    this.selectedTerm = '',
   });
 
   final List<JwxtQueryOption> years;
   final List<JwxtQueryOption> terms;
   final List<JwxtQueryOption> courseTracks;
   final List<GradeRecord> records;
+  final String selectedYear;
+  final String selectedTerm;
 }
 
 class GradesApi {
@@ -70,6 +74,8 @@ class GradesApi {
   Future<GradesResult> fetch(
     JwxtSession session, {
     GradeFilters filters = defaultFilters,
+    bool latest = false,
+    DateTime? now,
   }) async {
     final grid = JwxtQueryGrid(session);
     final form = await grid.open(_page);
@@ -77,9 +83,9 @@ class GradesApi {
       throw const JwxtQueryVerificationException();
     }
     final years = form.select('xnm').options;
-    final terms = form
-        .select('xqm')
-        .options
+    final selectedYear = form.select('xnm').selected;
+    final termSelect = form.select('xqm');
+    final terms = termSelect.options
         .map(
           (option) => (
             value: option.value,
@@ -90,9 +96,20 @@ class GradesApi {
         )
         .toList(growable: false);
     final courseTracks = form.select('kcbjdm_cx').options;
+    final latestScope = latest
+        ? _latestScope(
+            years,
+            terms,
+            selectedYear,
+            termSelect.selected,
+            now ?? DateTime.now(),
+          )
+        : (year: filters.year, term: filters.term);
+    final year = latestScope.year;
+    final term = latestScope.term;
     final records = await grid.allRows(_query, form, {
-      'xnm': filters.year,
-      'xqm': filters.term,
+      'xnm': year,
+      'xqm': term,
       'kcbj': filters.courseTrack,
       'sfzgcj': '',
       'pkey': form.value('pkey') ?? '',
@@ -102,6 +119,8 @@ class GradesApi {
       terms: terms,
       courseTracks: courseTracks,
       records: records,
+      selectedYear: year,
+      selectedTerm: term,
     );
   }
 
@@ -110,5 +129,37 @@ class GradesApi {
     if (value.contains('学期')) return value;
     if (value.startsWith('第')) return '$value学期';
     return '第$value学期';
+  }
+
+  static ({String year, String term}) _latestScope(
+    List<JwxtQueryOption> years,
+    List<JwxtQueryOption> terms,
+    String selectedYear,
+    String selectedTerm,
+    DateTime now,
+  ) {
+    final academicYearStart = now.month >= 8 ? now.year : now.year - 1;
+    final year = selectedYear.isNotEmpty
+        ? selectedYear
+        : _currentYearValue(years, academicYearStart);
+    final targetTerm = now.month >= 8 || now.month == 1 ? 1 : 2;
+    final term = selectedTerm.isNotEmpty
+        ? selectedTerm
+        : _currentTermValue(terms, targetTerm);
+    return (year: year, term: term);
+  }
+
+  static String _currentYearValue(List<JwxtQueryOption> years, int startYear) {
+    final option = years.where((item) => int.tryParse(item.value) == startYear);
+    return option.isEmpty ? '' : option.first.value;
+  }
+
+  static String _currentTermValue(List<JwxtQueryOption> terms, int number) {
+    final numeral = number == 1 ? '一' : '二';
+    final option = terms.where((item) {
+      final label = item.label.replaceAll(RegExp(r'\s'), '');
+      return label.contains('第$number学期') || label.contains('第$numeral学期');
+    });
+    return option.isEmpty ? '' : option.first.value;
   }
 }
