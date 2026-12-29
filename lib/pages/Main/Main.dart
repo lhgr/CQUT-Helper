@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:cqut_helper/api/update/update_api.dart';
 import 'package:cqut_helper/manager/announcement_manager.dart';
+import 'package:cqut_helper/manager/donation_reminder.dart';
 import 'package:cqut_helper/manager/exam_repository.dart';
+import 'package:cqut_helper/manager/onboarding_manager.dart';
 import 'package:cqut_helper/pages/Exams/exams_page.dart';
 import 'package:cqut_helper/manager/schedule_update_intents.dart';
 import 'package:cqut_helper/manager/schedule_update_worker.dart';
@@ -18,6 +20,7 @@ import 'package:cqut_helper/theme/app_theme_catalog.dart';
 import 'package:cqut_helper/utils/app_logger.dart';
 import 'package:cqut_helper/utils/local_notifications.dart';
 import 'package:cqut_helper/utils/widget_navigation.dart';
+import 'package:cqut_helper/widgets/donation_dialog.dart';
 import 'package:cqut_helper/widgets/ios_prerelease_notice.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -45,6 +48,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   bool _announcementChecked = false;
   bool _updateChecked = false;
   bool _showingStartupPrompt = false;
+  Timer? _donationDayBoundary;
   AnnouncementModel? _pendingAnnouncement;
   UpdateFetchResult? _pendingUpdate;
   final ScheduleSettingsManager _scheduleSettingsManager =
@@ -77,6 +81,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     _lastOpenFromNotificationToken =
         ScheduleUpdateIntents.openFromSystemNotification.value;
     WidgetsBinding.instance.addObserver(this);
+    OnboardingManager.instance.addListener(_scheduleStartupPrompt);
     ScheduleUpdateIntents.openFromSystemNotification.addListener(
       _onOpenFromSystemNotification,
     );
@@ -109,6 +114,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     _pendingAnnouncement = null;
     _pendingUpdate = null;
     WidgetsBinding.instance.removeObserver(this);
+    OnboardingManager.instance.removeListener(_scheduleStartupPrompt);
+    _donationDayBoundary?.cancel();
     ScheduleUpdateIntents.openFromSystemNotification.removeListener(
       _onOpenFromSystemNotification,
     );
@@ -125,8 +132,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _donationDayBoundary?.cancel();
     if (state == AppLifecycleState.resumed && !_isCheckingLogin) {
       _markActive();
+      unawaited(_recordDonationUseDay());
       if (_currentIndex == 1) unawaited(ExamRepository.instance.refresh());
       unawaited(ScheduleUpdateWorker.syncFromPreferences());
       unawaited(_onCourseReminderOpened());
@@ -140,6 +149,33 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       'app_last_active_at',
       DateTime.now().millisecondsSinceEpoch,
     );
+  }
+
+  bool get _isForeground {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return state == null || state == AppLifecycleState.resumed;
+  }
+
+  Future<void> _recordDonationUseDay() async {
+    if (!mounted || !_isForeground) return;
+    final now = DateTime.now();
+    final nextDay = DateTime(now.year, now.month, now.day + 1);
+    _donationDayBoundary?.cancel();
+    _donationDayBoundary = Timer(
+      nextDay.difference(now),
+      _recordDonationUseDay,
+    );
+    try {
+      await DonationReminder.recordUse(now);
+      if (mounted) _scheduleStartupPrompt();
+    } catch (error, stackTrace) {
+      AppLogger.I.warn(
+        'MainPage',
+        'Donation usage day could not be recorded',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 
   Future<void> _loadScheduleLayoutSettings() async {
@@ -192,6 +228,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       unawaited(_fetchStartupUpdate());
       unawaited(ScheduleUpdateWorker.syncFromPreferences());
       _markActive();
+      unawaited(_recordDonationUseDay());
       final open = await LocalNotifications.consumeOpenScheduleUpdateFlag();
       if (!mounted) return;
       if (open) {
@@ -250,10 +287,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       mounted &&
       !_isCheckingLogin &&
       _startupNavigationComplete &&
-      (WidgetsBinding.instance.lifecycleState == null ||
-          WidgetsBinding.instance.lifecycleState ==
-              AppLifecycleState.resumed) &&
+      _isForeground &&
       (ModalRoute.isCurrentOf(context) ?? true);
+
+  bool get _canShowDonationPrompt =>
+      _canShowStartupPrompt &&
+      (_currentIndex != 1 || !OnboardingManager.instance.showScheduleHint) &&
+      (_currentIndex != 2 || !OnboardingManager.instance.showOptionalFeatures);
 
   void _scheduleStartupPrompt() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -270,7 +310,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     }
     final announcement = _pendingAnnouncement;
     final update = _pendingUpdate;
-    if (announcement == null && (!_updateChecked || update == null)) return;
+    if (announcement == null && !_updateChecked) return;
     _showingStartupPrompt = true;
     var consumed = false;
     try {
@@ -288,6 +328,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           canShow: () => _canShowStartupPrompt,
         );
         if (consumed) _pendingUpdate = null;
+      } else if (_canShowDonationPrompt &&
+          await DonationReminder.isDue() &&
+          mounted &&
+          _canShowDonationPrompt) {
+        final shownAt = DateTime.now();
+        final dialog = showDonationDialog(context);
+        await Future.wait([dialog, DonationReminder.markShown(shownAt)]);
       }
     } catch (error, stackTrace) {
       AppLogger.I.warn(
@@ -298,10 +345,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       );
       if (announcement != null) {
         _pendingAnnouncement = null;
-      } else {
+      } else if (update != null) {
         _pendingUpdate = null;
       }
-      consumed = true;
+      consumed = announcement != null || update != null;
     } finally {
       _showingStartupPrompt = false;
       if (mounted && consumed) _scheduleStartupPrompt();
@@ -420,6 +467,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               onSelected: (index) {
                 if (index == 1) unawaited(ExamRepository.instance.refresh());
                 setState(() => _currentIndex = index);
+                _scheduleStartupPrompt();
               },
             ),
           ),

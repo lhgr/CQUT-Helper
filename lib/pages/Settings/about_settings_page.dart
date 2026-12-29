@@ -4,6 +4,7 @@ import 'package:cqut_helper/pages/Mine/mine_about_dialog.dart';
 import 'package:cqut_helper/utils/ios_release.dart';
 import 'package:cqut_helper/theme/app_theme.dart';
 import 'package:cqut_helper/widgets/app_group.dart';
+import 'package:cqut_helper/widgets/donation_dialog.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -109,6 +110,15 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                 subtitle: '项目主页与源代码',
                 onTap: () => showMineAboutDialog(context),
               ),
+              if (!kIsWeb &&
+                  (defaultTargetPlatform == TargetPlatform.android ||
+                      defaultTargetPlatform == TargetPlatform.iOS))
+                AppGroupTile(
+                  icon: Icons.favorite_border_rounded,
+                  iconColor: Colors.pink,
+                  title: '赞赏开发者',
+                  onTap: () => showDonationDialog(context),
+                ),
             ],
           ),
         ],

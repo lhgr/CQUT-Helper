@@ -1,4 +1,5 @@
 import Flutter
+import Photos
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
@@ -27,7 +28,50 @@ import UserNotifications
         self?.documents.handle(call, result: result)
       }
     }
+    let donationChannel = FlutterMethodChannel(
+      name: "cqut/donation", binaryMessenger: registrar.messenger())
+    donationChannel.setMethodCallHandler { call, result in
+      Self.saveDonationImage(call, result: result)
+    }
     WidgetBridge.shared.register(messenger: registrar.messenger())
+  }
+
+  private static func saveDonationImage(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard call.method == "saveImage" else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    guard let arguments = call.arguments as? [String: Any],
+      let bytes = arguments["bytes"] as? FlutterStandardTypedData, !bytes.data.isEmpty,
+      let fileName = arguments["fileName"] as? String, !fileName.isEmpty,
+      (fileName as NSString).lastPathComponent == fileName
+    else {
+      result(FlutterError(code: "invalid_arguments", message: "图片或文件名无效", details: nil))
+      return
+    }
+
+    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+      guard status == .authorized || status == .limited else {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "permission_denied", message: "没有保存图片到相册的权限", details: nil))
+        }
+        return
+      }
+      PHPhotoLibrary.shared().performChanges {
+        let options = PHAssetResourceCreationOptions()
+        options.originalFilename = fileName
+        let request = PHAssetCreationRequest.forAsset()
+        request.addResource(with: .photo, data: bytes.data, options: options)
+      } completionHandler: { success, error in
+        DispatchQueue.main.async {
+          if success {
+            result(true)
+          } else {
+            result(FlutterError(code: "save_failed", message: error?.localizedDescription, details: nil))
+          }
+        }
+      }
+    }
   }
 
   override func application(

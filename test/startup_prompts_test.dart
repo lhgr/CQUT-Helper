@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cqut_helper/api/update/update_api.dart';
 import 'package:cqut_helper/manager/announcement_manager.dart';
+import 'package:cqut_helper/manager/donation_reminder.dart';
 import 'package:cqut_helper/manager/update_manager.dart';
 import 'package:cqut_helper/model/announcement_model.dart';
 import 'package:cqut_helper/model/update_model.dart';
@@ -148,6 +149,51 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('已离开'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('第七个使用日的赞赏提醒等待其他页面、公告和更新关闭', (tester) async {
+    final now = DateTime.now();
+    for (var day = 1; day <= 6; day++) {
+      await DonationReminder.recordUse(
+        DateTime(now.year, now.month, now.day - day),
+      );
+    }
+    final navigator = GlobalKey<NavigatorState>();
+    final announcement = Completer<AnnouncementModel?>();
+    final update = Completer<UpdateFetchResult>();
+    await openMain(
+      tester,
+      announcement: announcement,
+      update: update,
+      navigatorKey: navigator,
+    );
+    unawaited(
+      navigator.currentState!.push<void>(
+        MaterialPageRoute(builder: (_) => const Scaffold(body: Text('其他页面'))),
+      ),
+    );
+    announcement.complete(_announcement);
+    update.complete(_update());
+    await tester.pumpAndSettle();
+    expect(find.text('不再提醒'), findsNothing);
+
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('启动公告'), findsOneWidget);
+    expect(find.text('不再提醒'), findsNothing);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本 v2.0.0'), findsOneWidget);
+    expect(find.text('不再提醒'), findsNothing);
+    await tester.tap(find.text('稍后'));
+    await tester.pumpAndSettle();
+    expect(find.text('不再提醒'), findsOneWidget);
+
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('不再提醒'), findsNothing);
+    expect(await DonationReminder.isDue(), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('公告检查异常结束该阶段，更新仍可正常展示', (tester) async {

@@ -31,6 +31,7 @@ class MainActivity : FlutterActivity() {
   private val powerChannelName = "cqut/power"
   private val navigationChannelName = "cqut/navigation"
   private val documentChannelName = "cqut/documents"
+  private val donationChannel = DonationChannel(this)
   private val createDocumentRequestCode = 4201
   private val openDocumentRequestCode = 4202
   private val openFontRequestCode = 4203
@@ -57,6 +58,7 @@ class MainActivity : FlutterActivity() {
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     pendingWidgetNavigation = parseWidgetNavigation(intent)
+    donationChannel.register(flutterEngine.dartExecutor.binaryMessenger)
 
     navigationChannel =
       MethodChannel(
@@ -461,6 +463,15 @@ class MainActivity : FlutterActivity() {
     } else {
       channel.invokeMethod("widgetNavigation", navigation)
     }
+  }
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray,
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    donationChannel.onRequestPermissionsResult(requestCode, grantResults)
   }
 
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
