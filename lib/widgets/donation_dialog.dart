@@ -15,17 +15,23 @@ bool _donationInProgress = false;
 
 enum _DonationChoice { disable, alipay, alipaySave, wechat, wechatSave }
 
-Future<void> showDonationDialog(BuildContext context) async {
+Future<void> showDonationDialog(
+  BuildContext context, {
+  bool isReminder = true,
+}) async {
   if (_donationInProgress) return;
   _donationInProgress = true;
   try {
-    await _runDonationDialog(context);
+    await _runDonationDialog(context, isReminder: isReminder);
   } finally {
     _donationInProgress = false;
   }
 }
 
-Future<void> _runDonationDialog(BuildContext context) async {
+Future<void> _runDonationDialog(
+  BuildContext context, {
+  required bool isReminder,
+}) async {
   final sourceRoute = ModalRoute.of(context);
   bool isForegroundRoute() =>
       sourceRoute?.isCurrent != false &&
@@ -34,13 +40,14 @@ Future<void> _runDonationDialog(BuildContext context) async {
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('赞赏开发者'),
-      content: const Text(
-        '如果这个应用帮到了你，欢迎赞赏支持。点按支付宝尝试打开付款页，点按微信将赞赏码保存到相册。长按支付宝或微信可查看二维码。',
-      ),
+      content: const Text('如果这个应用帮到了你，欢迎赞赏支持。'),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context, _DonationChoice.disable),
-          child: const Text('不再提醒'),
+          onPressed: () => Navigator.pop(
+            context,
+            isReminder ? _DonationChoice.disable : null,
+          ),
+          child: Text(isReminder ? '不再提醒' : '关闭'),
         ),
         FilledButton.tonal(
           onPressed: () => Navigator.pop(context, _DonationChoice.alipay),

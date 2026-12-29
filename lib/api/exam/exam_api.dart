@@ -106,11 +106,7 @@ class ExamApi {
       }
       final exams = _normalizeRows(rows);
       final now = DateTime.now();
-      return ExamSnapshot(
-        generatedAt: now,
-        fetchedAt: now,
-        exams: exams,
-      );
+      return ExamSnapshot(generatedAt: now, fetchedAt: now, exams: exams);
     } on DioException catch (error) {
       if (error.response?.statusCode == 401 ||
           error.response?.statusCode == 403) {

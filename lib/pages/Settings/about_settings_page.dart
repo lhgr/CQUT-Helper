@@ -117,7 +117,7 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                   icon: Icons.favorite_border_rounded,
                   iconColor: Colors.pink,
                   title: '赞赏开发者',
-                  onTap: () => showDonationDialog(context),
+                  onTap: () => showDonationDialog(context, isReminder: false),
                 ),
             ],
           ),
