@@ -6,17 +6,19 @@ import org.junit.Test
 
 class WidgetNativeLogTest {
   @Test
-  fun `normal widget refresh remains memory only while a failure includes recent context`() {
+  fun `normal widget refresh and failure are both persisted with operation context`() {
     val written = mutableListOf<Map<String, Any?>>()
     val policy = NativeDiagnosticPolicy({ written.add(it) }) { 1_000L }
     policy.withOperation("widget_refresh") {
       policy.record("info", "WidgetRefresh", "event=render_started widgets=2")
-      assertTrue(written.isEmpty())
+      assertEquals(1, written.size)
+      assertEquals("info", written.single()["level"])
+      assertEquals("WidgetRefresh.render_started", written.single()["name"])
       policy.record("error", "WidgetRefresh", "event=render_failed", IllegalStateException("launcher failed"))
     }
-    assertEquals(1, written.size)
-    assertTrue(written.single()["stackTrace"].toString().contains("IllegalStateException"))
-    val breadcrumb = (written.single()["context"] as List<*>).single() as Map<*, *>
-    assertEquals(breadcrumb["operationId"], written.single()["operationId"])
+    assertEquals(2, written.size)
+    assertTrue(written.last()["stackTrace"].toString().contains("IllegalStateException"))
+    assertNotNull(written.first()["operationId"])
+    assertEquals(written.first()["operationId"], written.last()["operationId"])
   }
 }
